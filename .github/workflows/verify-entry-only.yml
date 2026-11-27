@@ -80,10 +80,10 @@ jobs:
               adb('shell', 'uiautomator', 'dump', '/sdcard/gym-ui.xml')
               return list(ET.fromstring(adb('exec-out', 'cat', '/sdcard/gym-ui.xml')).iter('node'))
 
-          def find(*labels, package=None):
+          def find(*labels, package=None, attempts=10):
               labels = {label.casefold() for label in labels}
               nodes = []
-              for _ in range(10):
+              for _ in range(attempts):
                   try:
                       nodes = ui()
                   except (subprocess.SubprocessError, ET.ParseError):
@@ -107,7 +107,11 @@ jobs:
               adb('shell', 'input', 'keyevent', name)
 
           def open_pinned_shortcut():
-              icon = find('Entry only')
+              try:
+                  icon = find('Entry only', attempts=3)
+              except RuntimeError:
+                  adb('shell', 'input', 'swipe', '960', '620', '120', '620', '440')
+                  icon = find('Entry only')
               print('Pinned launcher item:', icon.attrib)
               time.sleep(2)
               adb('logcat', '-c')
@@ -138,8 +142,12 @@ jobs:
           find('Choose your gym to check for a booking', package=app)
           print('Pinned shortcut launches Entry only into an existing Gym Now task')
 
-          adb('shell', 'am', 'force-stop', app)
           key('KEYCODE_HOME')
+          time.sleep(2)
+          adb('shell', 'am', 'kill', app)
+          if subprocess.run(['adb', 'shell', 'pidof', app], capture_output=True).stdout.strip():
+              adb('shell', 'am', 'force-stop', app)
+          assert not subprocess.run(['adb', 'shell', 'pidof', app], capture_output=True).stdout.strip()
           open_pinned_shortcut()
           key('KEYCODE_BACK')
           find('Choose your gym to check for a booking', package=app)
