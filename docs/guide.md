@@ -1,6 +1,6 @@
-# Gym Now guide
+# GymTime guide
 
-[Back to Gym Now](../README.md)
+[Back to GymTime](../README.md)
 
 ## Install the APK
 
@@ -14,12 +14,12 @@ update from that version.
 
 [Open the illustrated quick start](./gym-now-quick-start.png).
 
-1. Open Gym Now and tap **Use website** at the initial sign-in prompt.
+1. Open GymTime and tap **Use website** at the initial sign-in prompt.
 2. Tap **Gym** and choose your branch before completing sign-in. On a fresh
    v0.3.2 install, Keat Hong is selected by default and booking can resume as
    soon as you sign in.
-3. Sign in with your Ark account on the page below the Gym Now buttons.
-4. Tap **Book now** if booking hasn’t started. Gym Now reuses an existing
+3. Sign in with your Ark account on the page below the GymTime buttons.
+4. Tap **Book now** if booking hasn’t started. GymTime reuses an existing
    booking or books the current slot under an eligible subscription. When
    Ark’s entry page opens, tap **Unlock** once you reach the door.
 
@@ -35,7 +35,7 @@ To opt in or change your saved login later, choose
   can use Save Ark login or sign in on the website.
 - **Gym:** choose another branch before making a booking there.
 - **Chrome:** optional external Remote Entry. Chrome uses a separate sign-in;
-  saved passwords and automatic Main Door selection apply inside Gym Now.
+  saved passwords and automatic Main Door selection apply inside GymTime.
 
 ## Entry only
 
@@ -48,14 +48,14 @@ Entry only is available in the v0.3.4 source build.
 3. When Remote Entry opens, tap **Unlock** at the door. If the gym has no
    current booking, tap **Book now** when you want to reserve the current slot.
 
-**Account → Check entry only** runs the same check inside Gym Now, including
+**Account → Check entry only** runs the same check inside GymTime, including
 on launchers that don’t support pinning.
 
 ## Booking end time
 
-In the v0.3.5 source build, the header shows **Booked until** once Gym Now
+In the v0.3.5 source build, the header shows **Booked until** once GymTime
 verifies your current booking. The time is in Singapore time. If the slot
-ends after midnight, the line includes the date. Gym Now clears the line
+ends after midnight, the line includes the date. GymTime clears the line
 when the slot ends or when you change gyms.
 
 ## What changed in v0.3.3
@@ -134,7 +134,7 @@ bundled third-party runtime is required. Run `python3 build.py --unsigned` to bu
 The shared source archive contains no private signing key. Building it without
 the original private `.signing` directory generates a new local signing key,
 which Android treats as a different signer when installing an update. Use the
-original app signing key to install over an existing Gym Now release.
+original app signing key to install over an existing GymTime release.
 
 Optional browser tests: install Playwright and Chromium, then run
 `node --test tests/entry-selector.test.js`. All browser fixtures intercept
@@ -149,6 +149,6 @@ Public references:
 
 ## License
 
-Gym Now’s source code is available under the [MIT License](../LICENSE). The
+GymTime’s source code is available under the [MIT License](../LICENSE). The
 launcher artwork in `res/`, which incorporates the Ark Grit mark, is excluded
 from that license.
