@@ -1,0 +1,141 @@
+name: Verify Gym Now Entry only
+
+on:
+  push:
+    branches: [verify/entry-only-034]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Run tests and build the Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/source" fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/source"
+          git checkout --detach FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/sdk"
+          ln -s "$ANDROID_HOME/platforms/android-35" "$RUNNER_TEMP/sdk/android-35"
+          ln -s "$ANDROID_HOME/build-tools/35.0.0" "$RUNNER_TEMP/sdk/android-15"
+          GYM_NOW_TOOLCHAIN="$RUNNER_TEMP/sdk" python3 build.py
+
+      - name: Start a clean Android 34 emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)
+          test -x "$sdkmanager_path"
+          export PATH="$(dirname "$sdkmanager_path"):$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+          image='system-images;android-34;google_apis;x86_64'
+          sdkmanager --install emulator "$image"
+          printf 'no\n' | avdmanager create avd -n gym-now-entry -k "$image" --device pixel_5 --path "$ANDROID_AVD_HOME/gym-now-entry.avd" --force
+          if [[ ! -s "$ANDROID_AVD_HOME/gym-now-entry.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/gym-now-entry.avd" > "$ANDROID_AVD_HOME/gym-now-entry.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" @gym-now-entry -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 180 adb wait-for-device || { tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for attempt in {1..65}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+              break
+            fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell wm size 1080x2256
+          adb shell wm density 440
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm dismiss-keyguard
+          adb install "$RUNNER_TEMP/Gym_Now_v0_3_4.apk"
+
+      - name: Verify Android shortcut pinning and entry-only launch
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+
+          app = 'dev.gymnow.ark'
+          activity = app + '/.MainActivity'
+
+          def adb(*args):
+              return subprocess.check_output(['adb', *args], stderr=subprocess.STDOUT, timeout=35)
+
+          def ui():
+              adb('shell', 'uiautomator', 'dump', '/sdcard/gym-ui.xml')
+              return list(ET.fromstring(adb('exec-out', 'cat', '/sdcard/gym-ui.xml')).iter('node'))
+
+          def find(*labels, package=None):
+              labels = {label.casefold() for label in labels}
+              for _ in range(12):
+                  try:
+                      nodes = ui()
+                  except (subprocess.SubprocessError, ET.ParseError):
+                      time.sleep(1)
+                      continue
+                  for node in nodes:
+                      if package is not None and node.get('package') != package:
+                          continue
+                      values = {node.get(attr, '').strip().casefold().rstrip('.') for attr in ('content-desc', 'text')}
+                      if values.intersection(labels):
+                          return node
+                  time.sleep(1)
+              visible = [node.get('text') or node.get('content-desc') for node in nodes]
+              raise RuntimeError(f'Could not find {labels}. Visible labels: {list(filter(None, visible))}')
+
+          def tap(node):
+              left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+              adb('shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+
+          def key(name):
+              adb('shell', 'input', 'keyevent', name)
+
+          # Keep this fixture unconfigured. The gym picker prevents any requests to Ark.
+          adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', activity)
+          find('Choose gym', package=app)
+          key('KEYCODE_BACK')
+          find('Choose your gym before booking', package=app)
+          tap(find('Account', package=app))
+          tap(find('Add Entry only to home screen', package=app))
+          tap(find('Add automatically', 'Add to home screen', 'Add'))
+          key('KEYCODE_HOME')
+          tap(find('Entry only'))
+          find('Choose gym', package=app)
+          key('KEYCODE_BACK')
+          find('Choose your gym to check for a booking', package=app)
+          print('Pinned shortcut launches Entry only into an existing Gym Now task')
+
+          adb('shell', 'am', 'force-stop', app)
+          key('KEYCODE_HOME')
+          tap(find('Entry only'))
+          find('Choose gym', package=app)
+          key('KEYCODE_BACK')
+          find('Choose your gym to check for a booking', package=app)
+          print('Pinned shortcut cold starts in Entry only mode')
+
+          adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', activity)
+          find('Choose gym', package=app)
+          key('KEYCODE_BACK')
+          find('Choose your gym before booking', package=app)
+          tap(find('Account', package=app))
+          tap(find('Check entry only', package=app))
+          find('Choose gym', package=app)
+          key('KEYCODE_BACK')
+          find('Choose your gym to check for a booking', package=app)
+          print('The regular launcher and in-app entry check select their own modes')
+          PY
