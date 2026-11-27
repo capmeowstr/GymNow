@@ -6,6 +6,12 @@
 
 Android 8.0+ · Ark Grit account and eligible subscription required · Unofficial
 
+## Booking end time
+
+> **Booked until 8:30 PM SGT**
+
+The v0.3.5 source build shows this line in the header after **Book now** or **Entry only** verifies a current booking. Overnight slots show the date.
+
 ## Entry only
 
 Already booked? In the **v0.3.4 source build**, open **Account → Add Entry only to home screen**. Tap the shortcut at the gym to open Ark’s Remote Entry for your current booking. You can tap **Book now** separately when you need to reserve a slot.

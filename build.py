@@ -12,7 +12,7 @@ root = Path(__file__).resolve().parent
 tools = Path(os.environ.get('GYM_NOW_TOOLCHAIN', root.parent / 'android-toolchain')).resolve()
 build = root / 'build'
 build.mkdir(exist_ok=True)
-output = root.parent / ('Gym_Now_v0_3_4-unsigned.apk' if args.unsigned else 'Gym_Now_v0_3_4.apk')
+output = root.parent / ('Gym_Now_v0_3_5-unsigned.apk' if args.unsigned else 'Gym_Now_v0_3_5.apk')
 
 def run(*args):
     subprocess.run([str(a) for a in args], cwd=root, check=True)

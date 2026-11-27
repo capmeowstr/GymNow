@@ -1,8 +1,17 @@
 package dev.gymnow.ark;
 
 import java.net.URI;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 public final class AppPolicy {
+    private static final ZoneId SINGAPORE = ZoneId.of("Asia/Singapore");
+    private static final DateTimeFormatter SLOT_TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
+    private static final DateTimeFormatter SLOT_DATE_TIME = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.US);
+
     private AppPolicy() {}
     public static boolean officialPage(String value) {
         try {
@@ -31,6 +40,13 @@ public final class AppPolicy {
     public static String entryUrl(String bookingId) {
         if (!validBookingId(bookingId)) throw new IllegalArgumentException("Invalid booking reference");
         return "https://arkkies.com/entry?booking-id=" + bookingId;
+    }
+    public static String bookingEndLabel(long endsAt, long now) {
+        if (endsAt <= now) return "";
+        ZonedDateTime end = Instant.ofEpochMilli(endsAt).atZone(SINGAPORE);
+        ZonedDateTime current = Instant.ofEpochMilli(now).atZone(SINGAPORE);
+        DateTimeFormatter format = end.toLocalDate().equals(current.toLocalDate()) ? SLOT_TIME : SLOT_DATE_TIME;
+        return "Booked until " + format.format(end) + " SGT";
     }
     public static boolean verifiedEntry(String value, String expected) {
         if (!officialPage(value) || !officialPage(expected)) return false;

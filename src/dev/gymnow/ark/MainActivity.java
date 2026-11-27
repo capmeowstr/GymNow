@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
@@ -52,6 +53,7 @@ public final class MainActivity extends Activity {
     private CredentialVault vault;
     private TextView status;
     private TextView subtitle;
+    private TextView bookingEnd;
     private Button go, gymButton, accountButton, entryButton;
     private ProgressBar progress;
     private AlertDialog gymDialog;
@@ -60,7 +62,7 @@ public final class MainActivity extends Activity {
     private boolean signingIn, loginStarted, automaticLoginTried, manualLogin, loginDialogVisible;
     private String runToken = "", lastEntry = "", script, entryScript, loginScript;
     private String loginToken = "", loginIdentifier = "", loginPassword = "", expectedIdentity = "";
-    private long runStarted, entryStarted, pageGeneration, loginStartedAt;
+    private long runStarted, entryStarted, pageGeneration, loginStartedAt, bookingEndsAt;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override public void onCreate(Bundle saved) {
@@ -119,6 +121,13 @@ public final class MainActivity extends Activity {
         TextView title = new TextView(this); title.setText("Gym Now"); title.setTextSize(23);
         title.setTextColor(Color.WHITE); title.setTypeface(null, 1); top.addView(title);
         subtitle = new TextView(this); subtitle.setTextSize(12); subtitle.setTextColor(Color.rgb(200, 227, 217)); top.addView(subtitle);
+        bookingEnd = new TextView(this);
+        bookingEnd.setTextSize(13);
+        bookingEnd.setTextColor(Color.rgb(200, 227, 217));
+        bookingEnd.setTypeface(null, Typeface.BOLD);
+        bookingEnd.setPadding(0, dp(6), 0, 0);
+        bookingEnd.setVisibility(View.GONE);
+        top.addView(bookingEnd);
         status = new TextView(this); status.setTextSize(14); status.setTextColor(Color.WHITE);
         status.setPadding(0, dp(8), 0, 0); top.addView(status); root.addView(top);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -211,7 +220,7 @@ public final class MainActivity extends Activity {
             return;
         }
         selectingDoor = false; entryStarted = 0;
-        lastEntry = ""; entryButton.setEnabled(false); wantRun = true; pageReady = false;
+        clearEntry(); wantRun = true; pageReady = false;
         runToken = UUID.randomUUID().toString();
         status.setText("Opening Ark for " + gymName() + "…"); setBusy(false);
         web.loadUrl(url);
@@ -220,6 +229,9 @@ public final class MainActivity extends Activity {
         @Override public void run() {
             if (destroyed) return;
             maybeLogin(); maybeRun(); maybeSelectDoor();
+            if (bookingEndsAt != 0 && System.currentTimeMillis() >= bookingEndsAt) {
+                hideBookingEnd();
+            }
             if (signingIn && System.currentTimeMillis() - loginStartedAt > 55000) {
                 resetLogin(); wantRun = false; setBusy(false);
                 status.setText("Sign-in timed out. Check your connection, then " + retryAction() + ".");
@@ -302,6 +314,7 @@ public final class MainActivity extends Activity {
         else if ("done".equals(kind) && AppPolicy.validBookingId(value)) {
             wantRun = false; selectingDoor = true; entryStarted = 0;
             lastEntry = AppPolicy.entryUrl(value); entryButton.setEnabled(true); setBusy(false);
+            showBookingEnd(uri.getQueryParameter("ends-at"));
             status.setText("Opening Remote Entry and selecting Main Door…");
             web.loadUrl(lastEntry);
             if (prefs.getBoolean("chrome", false)) openChrome();
@@ -325,6 +338,23 @@ public final class MainActivity extends Activity {
     }
     private void cancelChoice() {
         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:{token:" + JSONObject.quote(runToken) + ",id:null}}));", null);
+    }
+    private void showBookingEnd(String value) {
+        try { bookingEndsAt = value == null ? 0 : Long.parseLong(value); }
+        catch (NumberFormatException ignored) { bookingEndsAt = 0; }
+        String label = AppPolicy.bookingEndLabel(bookingEndsAt, System.currentTimeMillis());
+        bookingEnd.setText(label);
+        bookingEnd.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+    private void hideBookingEnd() {
+        bookingEndsAt = 0;
+        bookingEnd.setText("");
+        bookingEnd.setVisibility(View.GONE);
+    }
+    private void clearEntry() {
+        lastEntry = "";
+        entryButton.setEnabled(false);
+        hideBookingEnd();
     }
     private void openChrome() {
         if (lastEntry.isEmpty()) return;
@@ -380,7 +410,7 @@ public final class MainActivity extends Activity {
         }
         wantRun = false; selectingDoor = false; runToken = "";
         prefs.edit().putString("outlet", value).remove("passId").apply(); updateSubtitle();
-        lastEntry = ""; entryButton.setEnabled(false);
+        clearEntry();
         setBusy(false);
         status.setText("Gym set to " + gymName() + ". To continue, " + retryAction() + ".");
     }
@@ -392,7 +422,7 @@ public final class MainActivity extends Activity {
         loginIdentifier = ""; loginPassword = ""; expectedIdentity = ""; manualLogin = false;
     }
     private void startLogin(String identifier, String password, String identity, boolean manual) {
-        runToken = ""; wantRun = false; selectingDoor = false; lastEntry = ""; entryButton.setEnabled(false);
+        runToken = ""; wantRun = false; selectingDoor = false; clearEntry();
         automaticLoginTried = true; manualLogin = manual; signingIn = true; loginStarted = false;
         loginIdentifier = identifier; loginPassword = password; expectedIdentity = identity;
         loginToken = UUID.randomUUID().toString(); loginStartedAt = System.currentTimeMillis();
@@ -511,7 +541,7 @@ public final class MainActivity extends Activity {
                 status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside Gym Now." : "Entry stays in Gym Now and Main Door is selected automatically.");
             } else if (which == 5) begin(true);
             else if (which == 6) pinEntryShortcut();
-            else new AlertDialog.Builder(this).setTitle("Gym Now · 0.3.4 · unofficial")
+            else new AlertDialog.Builder(this).setTitle("Gym Now · 0.3.5 · unofficial")
                 .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. Main Door selection and booking stay as before. Unlock remains on Ark’s page.")
                 .setPositiveButton("OK", null).show();
         }).show();
@@ -520,7 +550,7 @@ public final class MainActivity extends Activity {
         try { vault.clear(); }
         catch (Exception error) { showError("Saved login could not be removed. Clear Gym Now’s app storage in Android Settings before switching accounts."); return; }
         resetLogin(); runToken = ""; wantRun = false; selectingDoor = false; automaticLoginTried = true;
-        prefs.edit().remove("passId").apply(); lastEntry = ""; entryButton.setEnabled(false); setBusy(false);
+        prefs.edit().remove("passId").apply(); clearEntry(); setBusy(false);
         web.stopLoading(); pageReady = false;
         CookieManager.getInstance().removeAllCookies(cleared -> {
             if (destroyed) return;

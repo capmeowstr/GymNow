@@ -22,7 +22,9 @@ function fixture({ unauthenticated = false, entryOnly = false, bookings = () => 
   };
   Object.defineProperty(location, 'href', {set: value => {
     const url = new URL(value);
-    const event = {type:url.searchParams.get('type'), value:url.searchParams.get('value')}; events.push(event);
+    const event = {type:url.searchParams.get('type'), value:url.searchParams.get('value')};
+    if (url.searchParams.has('ends-at')) event.endsAt = Number(url.searchParams.get('ends-at'));
+    events.push(event);
     if (event.type === 'passes') {
       const token = url.searchParams.get('token');
       queueMicrotask(() => listeners.get('gym-now-pass')({detail:{token,id:'subscription-b'}}));
@@ -41,7 +43,7 @@ function fixture({ unauthenticated = false, entryOnly = false, bookings = () => 
       } else if (url.endsWith('/subscription/active')) {
         result = {active_subscriptions:[{subscription:{id:'subscription-b'},pass:{name:'Annual gym plan',access_type:'gym-access',allowed_bookings_at:'AGRKHG01'}}]};
       } else if (url.includes('/slot/destination/')) {
-        result = {selections:[{selection_date_time_start:start,selection_date_time_end:end,slot:{id:'slot-b',outlet_id:'AGRKHG01',type:'gym-time',requires:'gym-access'}}]};
+        result = {selections:[{selection_date_time_start:start,selection_date_time_end:new Date(now + 3600000).toISOString(),slot:{id:'slot-b',outlet_id:'AGRKHG01',type:'gym-time',requires:'gym-access'}}]};
       } else if (url.endsWith('/booking')) {
         if (options.method === 'POST') created = true;
         else result = {bookings: created ? [currentBooking] : bookings(currentBooking)};
@@ -50,18 +52,18 @@ function fixture({ unauthenticated = false, entryOnly = false, bookings = () => 
     }
   });
   return {
-    context, calls, events,
+    context, calls, events, endsAt: Date.parse(end),
     finishWebsiteSignIn() {
       signedIn = true;
       delete window.__gymNowJobToken;
     }
   };
 }
-test('composed Android script selects a native pass, books once, and emits a verified entry reference', async () => {
+test('composed Android script selects a native pass, books once, and emits the verified booking ID and actual end time', async () => {
   const f = fixture(); await vm.runInContext(script,f.context);
   assert.equal(f.calls.filter(c=>c.options.method==='POST').length,1);
   assert.ok(f.events.some(e=>e.type==='passes'));
-  assert.deepEqual(f.events.filter(e=>e.type==='done'),[{type:'done',value:'booking-b'}]);
+  assert.deepEqual(f.events.filter(e=>e.type==='done'),[{type:'done',value:'booking-b',endsAt:f.endsAt}]);
   assert.ok(f.calls.every(c=>c.url.startsWith('https://api.arkkies.com/v2/') && c.options.credentials==='include'));
   assert.ok(f.calls.every(c=>c.options.headers['X-Ark-Outlet']==='AGRKHG01'));
 });
@@ -89,7 +91,7 @@ test('Entry only opens the verified current booking with two GETs', async () => 
   const f = fixture({ entryOnly: true, bookings: booking => [booking] });
   await vm.runInContext(script, f.context);
   assert.deepEqual(f.calls.map(c => c.options.method), ['GET', 'GET']);
-  assert.deepEqual(f.events.filter(e => e.type === 'done'), [{ type: 'done', value: 'booking-b' }]);
+  assert.deepEqual(f.events.filter(e => e.type === 'done'), [{ type: 'done', value: 'booking-b', endsAt: f.endsAt }]);
 });
 test('Entry only reports no booking for expired, future, and other-gym bookings without booking', async () => {
   const f = fixture({

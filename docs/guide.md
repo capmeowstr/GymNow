@@ -51,6 +51,13 @@ Entry only is available in the v0.3.4 source build.
 **Account → Check entry only** runs the same check inside Gym Now, including
 on launchers that don’t support pinning.
 
+## Booking end time
+
+In the v0.3.5 source build, the header shows **Booked until** once Gym Now
+verifies your current booking. The time is in Singapore time. If the slot
+ends after midnight, the line includes the date. Gym Now clears the line
+when the slot ends or when you change gyms.
+
 ## What changed in v0.3.3
 
 The signed download above is v0.3.2.

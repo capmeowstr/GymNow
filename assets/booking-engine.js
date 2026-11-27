@@ -36,7 +36,7 @@ function createArkGymEngine(configuration) {
     const readBookings = async () => array(await request(base), 'bookings');
     const open = async (booking, reused) => {
       notify(reused ? 'Opening your existing booking…' : 'Booking verified. Opening Remote Entry…');
-      await openEntry(booking.id);
+      await openEntry(booking.id, timestamp(booking.time_end));
       return { reused, bookingId: booking.id };
     };
     notify('Checking your sign-in…');

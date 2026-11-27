@@ -4,10 +4,10 @@
   const config = GYM_NOW_CONFIG;
   if (location.origin !== 'https://arkkies.com' || window.__gymNowJobToken === config.token) return;
   window.__gymNowJobToken = config.token;
-  function signal(type, value) {
+  function signal(type, value, endsAt) {
     const url = 'gymnow://event?token=' + encodeURIComponent(config.token) + '&type=' + encodeURIComponent(type) +
       '&value=' + encodeURIComponent(String(value || ''));
-    location.href = url;
+    location.href = endsAt === undefined ? url : url + '&ends-at=' + encodeURIComponent(endsAt);
   }
   async function request(path, options = {}) {
     const control = new AbortController();
@@ -51,7 +51,7 @@
     const result = await createArkGymEngine(config).run({
       request, pending, choosePass,
       notify: text => signal('status', text),
-      openEntry: async id => signal('done', id)
+      openEntry: async (id, endsAt) => signal('done', id, endsAt)
     });
     if (result === null) signal('no-booking');
   } catch (error) {
