@@ -1,6 +1,6 @@
-# Gym Now
+# GymTime
 
-**Book your current Ark Grit gym slot in one tap.** Gym Now checks for an existing booking first, then opens Ark’s entry page.
+**Book your current Ark Grit gym slot in one tap.** GymTime checks for an existing booking first, then opens Ark’s entry page.
 
 [**Download APK v0.3.2**](https://github.com/capmeowstr/GymNow/releases/download/v0.3.2/Gym_Now_v0_3_2.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v0.3.2) · [Setup guide](docs/guide.md#first-launch)
 
@@ -34,6 +34,6 @@ Already booked? In the **v0.3.4 source build**, open **Account → Add Entry onl
 
 ## Quick start
 
-[![Four-panel Gym Now comic showing Use website, the Gym picker, Ark sign-in and Book now](docs/gym-now-quick-start.png)](docs/gym-now-quick-start.png)
+[![Four-panel GymTime comic showing Use website, the Gym picker, Ark sign-in and Book now](docs/gym-now-quick-start.png)](docs/gym-now-quick-start.png)
 
 [Install and update](docs/guide.md#install-the-apk) · [Build from source](docs/guide.md#build-from-source) · [Privacy](docs/guide.md#credential-storage-and-privacy) · [MIT license](LICENSE)
