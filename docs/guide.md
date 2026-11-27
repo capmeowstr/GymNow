@@ -37,9 +37,23 @@ To opt in or change your saved login later, choose
 - **Chrome:** optional external Remote Entry. Chrome uses a separate sign-in;
   saved passwords and automatic Main Door selection apply inside Gym Now.
 
+## Entry only
+
+Entry only is available in the v0.3.4 source build.
+
+1. Choose your gym. Open **Account → Add Entry only to home screen** and
+   confirm in your Android launcher.
+2. At the gym, tap **Entry only** on your home screen. The shortcut checks
+   your current booking at the selected gym. Sign in if Ark asks.
+3. When Remote Entry opens, tap **Unlock** at the door. If the gym has no
+   current booking, tap **Book now** when you want to reserve the current slot.
+
+**Account → Check entry only** runs the same check inside Gym Now, including
+on launchers that don’t support pinning.
+
 ## What changed in v0.3.3
 
-The source builds v0.3.3. The signed download above is v0.3.2.
+The signed download above is v0.3.2.
 
 - Choose your gym on first launch. The app waits for a selection before starting a booking.
 - Tap **Book now** to open Ark’s website for sign-in. **Account → Save Ark login**

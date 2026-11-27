@@ -6,6 +6,16 @@
 
 Android 8.0+ · Ark Grit account and eligible subscription required · Unofficial
 
+## Entry only
+
+Already booked? In the **v0.3.4 source build**, open **Account → Add Entry only to home screen**. Tap the shortcut at the gym to open Ark’s Remote Entry for your current booking. You can tap **Book now** separately when you need to reserve a slot.
+
+[![Entry only design preview showing the Android shortcut, a current booking ready for Remote Entry, and the message after a slot ends](docs/entry-only-preview.png)](docs/guide.md#entry-only)
+
+*Illustrated feature preview.*
+
+## One-tap booking
+
 [![Animated walkthrough showing how to choose an Ark Grit branch, tap Book now, and reach the entry step](docs/booking-walkthrough.gif)](docs/booking-walkthrough.gif)
 
 *The walkthrough uses screenshots from a clean Android emulator. The final entry step is illustrated.*
