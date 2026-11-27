@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -36,6 +40,7 @@ import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int DARK = Color.rgb(19, 60, 57);
+    private static final String ACTION_ENTRY_ONLY = "dev.gymnow.ark.ENTRY_ONLY";
     private static final String[][] GYMS = {
         {"AGRKHG01", "Keat Hong"}, {"AGRBIS01", "Bishan"}, {"AGRHUG01", "Hougang 423"},
         {"AGRCCK01", "Choa Chu Kang"}, {"AGRJUR01", "Jurong West 722"}, {"AGRJUR02", "Jurong West 724"},
@@ -50,6 +55,7 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     private AlertDialog gymDialog;
     private boolean busy, wantRun, pageReady, destroyed, selectingDoor, doorCheckInFlight;
+    private boolean entryOnly;
     private boolean signingIn, loginStarted, automaticLoginTried, manualLogin, loginDialogVisible;
     private String runToken = "", lastEntry = "", script, entryScript, loginScript;
     private String loginToken = "", loginIdentifier = "", loginPassword = "", expectedIdentity = "";
@@ -73,7 +79,7 @@ public final class MainActivity extends Activity {
             loginScript = asset("login.js");
         }
         catch (Exception error) { showError("App files could not be loaded. Reinstall Gym Now."); return; }
-        begin();
+        begin(ACTION_ENTRY_ONLY.equals(getIntent().getAction()));
         handler.postDelayed(poll, 1000);
     }
 
@@ -113,7 +119,7 @@ public final class MainActivity extends Activity {
         for (Button b : new Button[]{go, gymButton, accountButton, entryButton}) controls.addView(b, new LinearLayout.LayoutParams(0, dp(49), 1));
         root.addView(controls); web = new WebView(this); root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        go.setOnClickListener(v -> begin()); gymButton.setOnClickListener(v -> selectGym());
+        go.setOnClickListener(v -> begin(false)); gymButton.setOnClickListener(v -> selectGym());
         accountButton.setOnClickListener(v -> accountMenu()); entryButton.setOnClickListener(v -> { if (!lastEntry.isEmpty()) openChrome(); });
         entryButton.setEnabled(false); updateSubtitle();
     }
@@ -151,12 +157,12 @@ public final class MainActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 pageReady = true; CookieManager.getInstance().flush(); maybeLogin(); maybeRun(); maybeSelectDoor();
                 if (isLoginPage(url) && !signingIn && !vault.hasLogin())
-                    status.setText("Sign in below, or use Account → Save Ark login to remember your password.");
+                    status.setText("Sign in below, or use Account  Save Ark login to remember your password.");
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     resetLogin(); wantRun = false; selectingDoor = false; setBusy(false);
-                    status.setText("The Ark page could not load. Check your connection and tap Book now.");
+                    status.setText("The Ark page could not load. Check your connection, then " + retryAction() + ".");
                 }
             }
         });
@@ -168,7 +174,10 @@ public final class MainActivity extends Activity {
         for (String[] pair : GYMS) if (pair[0].equals(selected)) return pair[1];
         return AppPolicy.validOutlet(selected) ? selected : "Choose gym";
     }
-    private void updateSubtitle() { subtitle.setText(gymName() + " · Official sign-in: arkkies.com · Unofficial helper"); }
+    private void updateSubtitle() {
+        subtitle.setText(gymName() + (entryOnly ? " � Entry only � arkkies.com" : " � Official sign-in: arkkies.com � Unofficial helper"));
+    }
+    private String retryAction() { return entryOnly ? "use Account  Check entry only" : "tap Book now"; }
     private void setBusy(boolean value) {
         busy = value;
         go.setEnabled(!value && !signingIn && AppPolicy.validOutlet(outlet()));
@@ -176,24 +185,26 @@ public final class MainActivity extends Activity {
         accountButton.setEnabled(!value && !signingIn);
         progress.setVisibility(value || wantRun || selectingDoor || signingIn ? View.VISIBLE : View.GONE);
     }
-    private void begin() {
+    private void begin(boolean entryOnly) {
         if (busy || signingIn || loginDialogVisible || gymDialog != null || destroyed) return;
+        this.entryOnly = entryOnly;
+        updateSubtitle();
         automaticLoginTried = false;
-        resumeBooking();
+        resumeFlow();
     }
-    private void resumeBooking() {
+    private void resumeFlow() {
         String url = AppPolicy.bookingStartUrl(outlet());
         if (url == null) {
             wantRun = false;
             setBusy(false);
-            status.setText("Choose your gym before booking.");
+            status.setText(entryOnly ? "Choose your gym to check for a booking." : "Choose your gym before booking.");
             selectGym();
             return;
         }
         selectingDoor = false; entryStarted = 0;
         lastEntry = ""; entryButton.setEnabled(false); wantRun = true; pageReady = false;
         runToken = UUID.randomUUID().toString();
-        status.setText("Opening Ark for " + gymName() + "…"); setBusy(false);
+        status.setText("Opening Ark for " + gymName() + "."); setBusy(false);
         web.loadUrl(url);
     }
     private final Runnable poll = new Runnable() {
@@ -202,7 +213,7 @@ public final class MainActivity extends Activity {
             maybeLogin(); maybeRun(); maybeSelectDoor();
             if (signingIn && System.currentTimeMillis() - loginStartedAt > 55000) {
                 resetLogin(); wantRun = false; setBusy(false);
-                status.setText("Sign-in timed out. Check your connection, then tap Book now to try again.");
+                status.setText("Sign-in timed out. Check your connection, then " + retryAction() + ".");
             }
             // Interrupting a booking can leave an unknown result; never automatically retry it.
             if (busy && System.currentTimeMillis() - runStarted > 180000) {
@@ -221,13 +232,14 @@ public final class MainActivity extends Activity {
         try {
             JSONObject config = new JSONObject(); config.put("outlet", outlet()); config.put("gymName", gymName());
             config.put("passId", prefs.getString("passId", "")); config.put("token", runToken);
+            config.put("entryOnly", entryOnly);
             if (vault.hasLogin()) {
                 CredentialVault.Login saved = vault.read();
                 if (saved != null) config.put("expectedIdentity", saved.identity);
             }
             String call = "(function(){const GYM_NOW_CONFIG=" + config.toString() + ";\n" + script + "\n})();";
             web.evaluateJavascript(call, null);
-        } catch (Exception error) { setBusy(false); showError("The booking shortcut could not start."); }
+        } catch (Exception error) { setBusy(false); showError("The shortcut could not start. Try again."); }
     }
     private void maybeSelectDoor() {
         if (!selectingDoor || busy || wantRun || !pageReady || destroyed || doorCheckInFlight ||
@@ -250,13 +262,13 @@ public final class MainActivity extends Activity {
                     Object parsed = new JSONTokener(result).nextValue();
                     if ("selected".equals(parsed)) finishDoorSelection("Main Door selected. Tap Unlock when you are at the door.");
                     else if ("ambiguous".equals(parsed) || "unavailable".equals(parsed)) {
-                        finishDoorSelection("Remote Entry is ready. Choose the door on Ark’s page.");
+                        finishDoorSelection("Remote Entry is ready. Choose the door on Ark's page.");
                     }
                 } catch (Exception ignored) {}
             });
         } catch (Exception error) {
             doorCheckInFlight = false;
-            finishDoorSelection("Remote Entry is ready. Choose Main Door on Ark’s page.");
+            finishDoorSelection("Remote Entry is ready. Choose Main Door on Ark's page.");
         }
     }
     private void finishDoorSelection(String message) {
@@ -269,14 +281,19 @@ public final class MainActivity extends Activity {
         if ("status".equals(kind)) { status.setText(value.substring(0, Math.min(240, value.length()))); }
         else if ("auth".equals(kind)) {
             wantRun = true; setBusy(false);
-            status.setText("Sign in directly to Ark below. Booking continues after sign-in.");
+            status.setText(entryOnly ? "Sign in to Ark below to check your current booking." :
+                "Sign in directly to Ark below. Booking continues after sign-in.");
             web.loadUrl("https://arkkies.com/login");
         } else if ("error".equals(kind)) { wantRun = false; setBusy(false); showError(value); }
+        else if ("no-booking".equals(kind) && entryOnly) {
+            setBusy(false);
+            status.setText("No current booking at " + gymName() + ". Tap Book now to reserve a slot.");
+        }
         else if ("passes".equals(kind)) { choosePass(value); }
         else if ("done".equals(kind) && AppPolicy.validBookingId(value)) {
             wantRun = false; selectingDoor = true; entryStarted = 0;
             lastEntry = AppPolicy.entryUrl(value); entryButton.setEnabled(true); setBusy(false);
-            status.setText("Booking verified. Opening Remote Entry and selecting Main Door…");
+            status.setText("Opening Remote Entry and selecting Main Door.");
             web.loadUrl(lastEntry);
             if (prefs.getBoolean("chrome", false)) openChrome();
         }
@@ -305,6 +322,26 @@ public final class MainActivity extends Activity {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(lastEntry)); intent.setPackage("com.android.chrome"); startActivity(intent);
         } catch (Exception error) { status.setText("Chrome is unavailable. Remote Entry remains open below."); }
+    }
+    private void pinEntryShortcut() {
+        new Thread(() -> {
+            try {
+                ShortcutManager manager = getSystemService(ShortcutManager.class);
+                if (manager != null && manager.isRequestPinShortcutSupported()) {
+                    Intent intent = new Intent(this, MainActivity.class).setAction(ACTION_ENTRY_ONLY);
+                    ShortcutInfo shortcut = new ShortcutInfo.Builder(this, "entry-only")
+                        .setShortLabel("Entry only")
+                        .setIcon(Icon.createWithResource(this, R.drawable.ic_entry_shortcut))
+                        .setIntent(intent)
+                        .build();
+                    if (manager.requestPinShortcut(shortcut, null)) return;
+                }
+            } catch (IllegalArgumentException | IllegalStateException ignored) {}
+            runOnUiThread(() -> {
+                if (!destroyed) Toast.makeText(this,
+                    "Couldn't add the shortcut. Use Account  Check entry only.", Toast.LENGTH_LONG).show();
+            });
+        }, "gym-now-pin-entry").start();
     }
     private void selectGym() {
         if (busy || signingIn || loginDialogVisible || gymDialog != null || destroyed) return;
@@ -336,7 +373,7 @@ public final class MainActivity extends Activity {
         prefs.edit().putString("outlet", value).remove("passId").apply(); updateSubtitle();
         lastEntry = ""; entryButton.setEnabled(false);
         setBusy(false);
-        status.setText("Gym set to " + gymName() + ". Tap Book now when ready.");
+        status.setText("Gym set to " + gymName() + ". To continue, " + retryAction() + ".");
     }
     private boolean isLoginPage(String url) {
         return AppPolicy.officialPage(url) && "/login".equals(Uri.parse(url).getPath());
@@ -350,7 +387,7 @@ public final class MainActivity extends Activity {
         automaticLoginTried = true; manualLogin = manual; signingIn = true; loginStarted = false;
         loginIdentifier = identifier; loginPassword = password; expectedIdentity = identity;
         loginToken = UUID.randomUUID().toString(); loginStartedAt = System.currentTimeMillis();
-        pageReady = false; setBusy(false); status.setText(manual ? "Verifying your Ark login…" : "Signing you back in to Ark…");
+        pageReady = false; setBusy(false); status.setText(manual ? "Verifying your Ark login." : "Signing you back in to Ark.");
         web.loadUrl("https://arkkies.com/login");
     }
     private void maybeLogin() {
@@ -363,7 +400,7 @@ public final class MainActivity extends Activity {
                 if (saved != null) startLogin(saved.identifier, saved.password, saved.identity, false);
             } catch (Exception error) {
                 wantRun = false; setBusy(false);
-                status.setText("Saved login could not be unlocked. Use Account → Save Ark login to enter it again.");
+                status.setText("Saved login could not be unlocked. Use Account  Save Ark login to enter it again.");
             }
             return;
         }
@@ -397,15 +434,15 @@ public final class MainActivity extends Activity {
             resetLogin(); CookieManager.getInstance().flush();
             if (!saved) {
                 wantRun = false; setBusy(false);
-                status.setText("Signed in, but your phone could not save the password. Use Account → Save Ark login to try again, or tap Book now.");
-            } else resumeBooking();
+                status.setText("Signed in. To continue, " + retryAction() + ". Try Account  Save Ark login again to save your password.");
+            } else resumeFlow();
         } else {
             resetLogin(); wantRun = false; setBusy(false);
-            if ("invalid".equals(type)) status.setText("Ark did not accept the login. Use Account → Save Ark login to update it. No automatic retry was made.");
+            if ("invalid".equals(type)) status.setText("Ark did not accept the login. Use Account  Save Ark login to update it. No automatic retry was made.");
             else if ("limited".equals(type)) status.setText("Ark has limited sign-in attempts. Wait before trying again.");
-            else if ("network".equals(type)) status.setText("Sign-in could not connect. Check your connection, then tap Book now.");
-            else if ("mismatch".equals(type)) status.setText("Ark returned a different account. Use Account → Switch Ark account before continuing.");
-            else status.setText("Ark needs the website login below. Automatic sign-in has stopped; tap Book now after signing in.");
+            else if ("network".equals(type)) status.setText("Sign-in could not connect. Check your connection, then " + retryAction() + ".");
+            else if ("mismatch".equals(type)) status.setText("Ark returned a different account. Use Account  Switch Ark account before continuing.");
+            else status.setText("Sign in on Ark's website below, then " + retryAction() + ".");
         }
     }
     private void showSavedLoginDialog(String identifier) {
@@ -441,7 +478,10 @@ public final class MainActivity extends Activity {
     }
     private void accountMenu() {
         String destination = prefs.getBoolean("chrome", false) ? "Keep entry inside Gym Now (auto Main Door)" : "Open entry in Chrome (choose door there)";
-        new AlertDialog.Builder(this).setTitle("Account & entry").setItems(new String[]{"Save Ark login / change password", "Forget saved password", "Switch Ark account / sign out", "Choose subscription again", destination, "About & privacy"}, (dialog, which) -> {
+        String[] actions = {"Save Ark login / change password", "Forget saved password",
+            "Switch Ark account / sign out", "Choose subscription again", destination,
+            "Check entry only", "Add Entry only to home screen", "About & privacy"};
+        new AlertDialog.Builder(this).setTitle("Account & entry").setItems(actions, (dialog, which) -> {
             if (which == 0) {
                 String identifier = "";
                 try { CredentialVault.Login login = vault.read(); if (login != null) identifier = login.identifier; } catch (Exception ignored) {}
@@ -451,7 +491,7 @@ public final class MainActivity extends Activity {
                     .setMessage("Automatic sign-in will stop. Your current Ark session stays signed in until it expires.")
                     .setPositiveButton("Forget", (d,w) -> {
                         try { vault.clear(); status.setText("Saved password removed from this phone."); }
-                        catch (Exception error) { status.setText("Saved password could not be fully removed. Clear Gym Now’s app storage in Android Settings."); }
+                        catch (Exception error) { status.setText("Saved password could not be fully removed. Clear Gym Now's app storage in Android Settings."); }
                     }).setNegativeButton("Cancel", null).show();
             } else if (which == 2) new AlertDialog.Builder(this).setTitle("Sign out and forget login?")
                 .setMessage("This removes the saved password and Ark sign-in from Gym Now on this phone.")
@@ -460,14 +500,16 @@ public final class MainActivity extends Activity {
             else if (which == 4) {
                 boolean chrome = !prefs.getBoolean("chrome", false); prefs.edit().putBoolean("chrome", chrome).apply();
                 status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside Gym Now." : "Entry stays in Gym Now and Main Door is selected automatically.");
-            } else new AlertDialog.Builder(this).setTitle("Gym Now · 0.3.3 · unofficial")
-                .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. Main Door selection and booking stay as before. Unlock remains on Ark’s page.")
+            } else if (which == 5) begin(true);
+            else if (which == 6) pinEntryShortcut();
+            else new AlertDialog.Builder(this).setTitle("Gym Now � 0.3.4 � unofficial")
+                .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. Main Door selection and booking stay as before. Unlock remains on Ark's page.")
                 .setPositiveButton("OK", null).show();
         }).show();
     }
     private void signOut() {
         try { vault.clear(); }
-        catch (Exception error) { showError("Saved login could not be removed. Clear Gym Now’s app storage in Android Settings before switching accounts."); return; }
+        catch (Exception error) { showError("Saved login could not be removed. Clear Gym Now's app storage in Android Settings before switching accounts."); return; }
         resetLogin(); runToken = ""; wantRun = false; selectingDoor = false; automaticLoginTried = true;
         prefs.edit().remove("passId").apply(); lastEntry = ""; entryButton.setEnabled(false); setBusy(false);
         web.stopLoading(); pageReady = false;
@@ -475,7 +517,7 @@ public final class MainActivity extends Activity {
             if (destroyed) return;
             CookieManager.getInstance().flush(); WebStorage.getInstance().deleteAllData();
             web.clearCache(true); web.clearFormData(); web.clearHistory();
-            status.setText("Signed out. Use Account → Save Ark login for the next account, or sign in below.");
+            status.setText("Signed out. Use Account  Save Ark login for the next account, or sign in below.");
             web.loadUrl("https://arkkies.com/login");
         });
     }
@@ -489,10 +531,15 @@ public final class MainActivity extends Activity {
             return new String(output.toByteArray(), StandardCharsets.UTF_8);
         }
     }
-    @Override public void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); begin(); }
+    @Override public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        begin(ACTION_ENTRY_ONLY.equals(intent.getAction()));
+    }
     @Override public void onBackPressed() {
         if (signingIn) {
-            resetLogin(); web.stopLoading(); wantRun = false; setBusy(false); status.setText("Sign-in cancelled. Tap Book now when ready.");
+            resetLogin(); web.stopLoading(); wantRun = false; setBusy(false);
+            status.setText("Sign-in cancelled. To continue, " + retryAction() + ".");
         } else if (web.canGoBack() && !busy) web.goBack(); else super.onBackPressed();
     }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
