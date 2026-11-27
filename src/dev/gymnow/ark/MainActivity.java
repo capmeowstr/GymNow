@@ -41,6 +41,7 @@ import java.util.UUID;
 public final class MainActivity extends Activity {
     private static final int DARK = Color.rgb(19, 60, 57);
     private static final String ACTION_ENTRY_ONLY = "dev.gymnow.ark.ENTRY_ONLY";
+    private static final String STATE_ENTRY_ONLY = "entryOnly";
     private static final String[][] GYMS = {
         {"AGRKHG01", "Keat Hong"}, {"AGRBIS01", "Bishan"}, {"AGRHUG01", "Hougang 423"},
         {"AGRCCK01", "Choa Chu Kang"}, {"AGRJUR01", "Jurong West 722"}, {"AGRJUR02", "Jurong West 724"},
@@ -55,7 +56,7 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     private AlertDialog gymDialog;
     private boolean busy, wantRun, pageReady, destroyed, selectingDoor, doorCheckInFlight;
-    private boolean entryOnly;
+    private boolean entryOnly, launchPending;
     private boolean signingIn, loginStarted, automaticLoginTried, manualLogin, loginDialogVisible;
     private String runToken = "", lastEntry = "", script, entryScript, loginScript;
     private String loginToken = "", loginIdentifier = "", loginPassword = "", expectedIdentity = "";
@@ -67,6 +68,7 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         prefs = getSharedPreferences("gym_now", MODE_PRIVATE);
         vault = new CredentialVault(this);
+        entryOnly = saved != null && saved.getBoolean(STATE_ENTRY_ONLY);
         // Keep the upgraded entry flow in the WebView, where its door can be selected.
         if (!prefs.getBoolean("mainDoorUpdate", false)) {
             prefs.edit().putBoolean("chrome", false).putBoolean("mainDoorUpdate", true).apply();
@@ -79,7 +81,14 @@ public final class MainActivity extends Activity {
             loginScript = asset("login.js");
         }
         catch (Exception error) { showError("App files could not be loaded. Reinstall Gym Now."); return; }
-        begin(ACTION_ENTRY_ONLY.equals(getIntent().getAction()));
+        // A restored task may still carry the original launcher intent. Wait for a
+        // fresh intent or a button press before running a flow in that task.
+        launchPending = saved == null;
+        if (!launchPending) {
+            setBusy(false);
+            status.setText(AppPolicy.validOutlet(outlet()) ?
+                "To continue, " + retryAction() + "." : "Choose your gym to continue.");
+        }
         handler.postDelayed(poll, 1000);
     }
 
@@ -534,7 +543,23 @@ public final class MainActivity extends Activity {
     @Override public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        begin(ACTION_ENTRY_ONLY.equals(intent.getAction()));
+        launchPending = true;
+    }
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        if (!launchPending || script == null) return;
+        launchPending = false;
+        boolean requestedEntryOnly = ACTION_ENTRY_ONLY.equals(getIntent().getAction());
+        if (gymDialog != null && requestedEntryOnly != entryOnly) {
+            AlertDialog previousPicker = gymDialog;
+            gymDialog = null;
+            previousPicker.dismiss();
+        }
+        begin(requestedEntryOnly);
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(STATE_ENTRY_ONLY, entryOnly);
     }
     @Override public void onBackPressed() {
         if (signingIn) {
