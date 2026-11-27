@@ -35,23 +35,23 @@ function createArkGymEngine(configuration) {
     const { request, openEntry, now = Date.now, notify = () => {}, pending, choosePass } = options;
     const readBookings = async () => array(await request(base), 'bookings');
     const open = async (booking, reused) => {
-      notify(reused ? 'Opening your existing booking.' : 'Booking verified. Opening Remote Entry.');
+      notify(reused ? 'Opening your existing booking…' : 'Booking verified. Opening Remote Entry…');
       await openEntry(booking.id);
       return { reused, bookingId: booking.id };
     };
-    notify('Checking your sign-in.');
+    notify('Checking your sign-in…');
     const session = await request('/auth/provider/public/sessions/whoami');
     if (!session || !session.identity || !session.identity.id) {
       const error = new Error('Please sign in to Ark below.'); error.code = 'AUTH'; throw error;
     }
     const accountScope = String(session.identity.id);
     if (configuration.expectedIdentity && accountScope !== configuration.expectedIdentity)
-      fail('A different Ark account is signed in. Use Account  Switch Ark account before continuing.');
-    notify('Checking your current booking.');
+      fail('A different Ark account is signed in. Use Account → Switch Ark account before continuing.');
+    notify('Checking your current booking…');
     let booking = current(await readBookings(), now());
     if (booking) return open(booking, true);
     if (configuration.entryOnly === true) return null;
-    notify('Checking your active gym subscription.');
+    notify('Checking your active gym subscription…');
     const subscriptions = array(await request('/customer/subscription/active'), 'active_subscriptions');
     const passes = subscriptions.filter(s => s && s.subscription && s.subscription.id && s.pass && typeof s.pass.name === 'string' &&
       s.pass.access_type === 'gym-access' &&
@@ -66,7 +66,7 @@ function createArkGymEngine(configuration) {
       if (passes.length !== 1) fail('Several gym subscriptions match. Select one before booking.');
       chosen = passes[0];
     }
-    notify('Finding the slot covering now.');
+    notify('Finding the slot covering now…');
     const path = base + '/slot/destination/' + outlet + '/filter/access-type/type/gym-access/days/7/topic/*';
     const selections = array(await request(path), 'selections');
     const matches = selections.filter(s => s && s.slot && s.slot.outlet_id === outlet &&
@@ -94,7 +94,7 @@ function createArkGymEngine(configuration) {
       corresponding_item_ids: [chosen.subscription.id]
     };
     if (pending) pending.mark(signature);
-    notify('Booking ' + gymName + ' for the current slot.');
+    notify('Booking ' + gymName + ' for the current slot…');
     let postError;
     try { await request(base, { method: 'POST', body }); }
     catch (error) { postError = error; }

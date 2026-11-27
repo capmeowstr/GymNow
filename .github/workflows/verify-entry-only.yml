@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 - <<'PY'
+          python3 -u - <<'PY'
           import re
           import subprocess
           import time
@@ -82,7 +82,8 @@ jobs:
 
           def find(*labels, package=None):
               labels = {label.casefold() for label in labels}
-              for _ in range(12):
+              nodes = []
+              for _ in range(10):
                   try:
                       nodes = ui()
                   except (subprocess.SubprocessError, ET.ParseError):
@@ -105,6 +106,24 @@ jobs:
           def key(name):
               adb('shell', 'input', 'keyevent', name)
 
+          def open_pinned_shortcut():
+              icon = find('Entry only')
+              print('Pinned launcher item:', icon.attrib)
+              time.sleep(2)
+              adb('logcat', '-c')
+              tap(icon)
+              try:
+                  return find('Choose gym', package=app)
+              except RuntimeError:
+                  print('--- shortcut registry ---')
+                  shortcuts = adb('shell', 'dumpsys', 'shortcut').decode('utf8', errors='replace')
+                  print('\n'.join(line for line in shortcuts.splitlines() if 'entry-only' in line or app in line))
+                  print('--- launcher and activity log ---')
+                  print(adb('logcat', '-d', '-v', 'brief', 'ActivityTaskManager:D', 'ActivityManager:I',
+                            'ShortcutService:D', 'LauncherAppsService:D', 'AndroidRuntime:E', 'Launcher:D',
+                            'ItemClickHandler:D', '*:S').decode('utf8', errors='replace')[-12000:])
+                  raise
+
           # Keep this fixture unconfigured. The gym picker prevents any requests to Ark.
           adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', activity)
           find('Choose gym', package=app)
@@ -114,16 +133,14 @@ jobs:
           tap(find('Add Entry only to home screen', package=app))
           tap(find('Add automatically', 'Add to home screen', 'Add'))
           key('KEYCODE_HOME')
-          tap(find('Entry only'))
-          find('Choose gym', package=app)
+          open_pinned_shortcut()
           key('KEYCODE_BACK')
           find('Choose your gym to check for a booking', package=app)
           print('Pinned shortcut launches Entry only into an existing Gym Now task')
 
           adb('shell', 'am', 'force-stop', app)
           key('KEYCODE_HOME')
-          tap(find('Entry only'))
-          find('Choose gym', package=app)
+          open_pinned_shortcut()
           key('KEYCODE_BACK')
           find('Choose your gym to check for a booking', package=app)
           print('Pinned shortcut cold starts in Entry only mode')
