@@ -1,0 +1,184 @@
+name: Verify Gym Now booking end time
+
+on:
+  push:
+    branches: [verify/booking-end-035]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Build and test the release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/source" fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/source"
+          git checkout --detach FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/sdk"
+          ln -s "$ANDROID_HOME/platforms/android-35" "$RUNNER_TEMP/sdk/android-35"
+          ln -s "$ANDROID_HOME/build-tools/35.0.0" "$RUNNER_TEMP/sdk/android-15"
+          GYM_NOW_TOOLCHAIN="$RUNNER_TEMP/sdk" python3 build.py --unsigned
+
+      - name: Build an isolated copy with simulated Ark pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          activity = Path('src/dev/gymnow/ark/MainActivity.java')
+          marker = '        web.setWebViewClient(new WebViewClient() {\n'
+          override = '''            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                          String html = "";
+                          if (request.isForMainFrame()) {
+                              if ("/entry".equals(request.getUrl().getPath())) {
+                                  html = "<h2>Remote Entry fixture</h2><p>Select door to unlock</p>"
+                                      + "<div><select aria-label='Door'><option value=''>Choose a door</option>"
+                                      + "<option value='main'>Main Door</option></select></div>";
+                              } else {
+                                  try { html = asset("fixture-booking.html"); }
+                                  catch (Exception error) { throw new IllegalStateException(error); }
+                              }
+                          }
+                          return new android.webkit.WebResourceResponse("text/html", "UTF-8",
+                              new java.io.ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+                      }
+          '''
+          original = activity.read_text(encoding='utf-8')
+          assert original.count(marker) == 1
+          activity.write_text(original.replace(marker, marker + override), encoding='utf-8')
+          PY
+          cat > assets/fixture-booking.html <<'HTML'
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>Booking fixture</title>
+          <h2>Booking fixture</h2>
+          <script>
+          window.fetch = async (url, options) => {
+            const path = new URL(url).pathname;
+            const outlet = new URLSearchParams(location.search).get('outlet-id');
+            const now = Date.now();
+            const sgDay = new Date(now + 8 * 3600000).toISOString().slice(0, 10);
+            let end = Date.parse(sgDay + 'T23:59:00+08:00');
+            if (end - now < 5 * 60000) end += 24 * 3600000;
+            const active = {
+              id: 'fixture-booking',
+              purpose_type: 'gym-time',
+              time_start: new Date(now - 60000).toISOString(),
+              time_end: new Date(end).toISOString(),
+              booking_slot: {outlet_id: 'AGRBIS01'}
+            };
+            let body;
+            if (options.method !== 'GET') throw new Error('Fixture only permits booking lookups');
+            if (path.endsWith('/sessions/whoami')) body = {identity: {id: 'fixture-account'}};
+            else if (path.endsWith('/booking')) body = {bookings: outlet === 'AGRBIS01' ? [active] : []};
+            else throw new Error('Unexpected fixture route: ' + path);
+            return {ok: true, status: 200, text: async () => JSON.stringify(body)};
+          };
+          </script>
+          HTML
+          GYM_NOW_TOOLCHAIN="$RUNNER_TEMP/sdk" python3 build.py
+
+      - name: Boot Android and install the isolated build
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager_path=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)
+          test -x "$sdkmanager_path"
+          export PATH="$(dirname "$sdkmanager_path"):$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+          image='system-images;android-34;google_apis;x86_64'
+          sdkmanager --install emulator "$image"
+          printf 'no\n' | avdmanager create avd -n gym-now-time -k "$image" --device pixel_5 --path "$ANDROID_AVD_HOME/gym-now-time.avd" --force
+          if [[ ! -s "$ANDROID_AVD_HOME/gym-now-time.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/gym-now-time.avd" > "$ANDROID_AVD_HOME/gym-now-time.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" @gym-now-time -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 180 adb wait-for-device || { tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          for attempt in {1..65}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then
+              break
+            fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell wm size 1080x2256
+          adb shell wm density 440
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell wm dismiss-keyguard
+          adb install "$RUNNER_TEMP/Gym_Now_v0_3_5.apk"
+
+      - name: Check the header through Book now and Entry only
+        shell: bash
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 -u - <<'PY'
+          import re
+          import subprocess
+          import time
+          import xml.etree.ElementTree as ET
+
+          def adb(*args):
+              return subprocess.check_output(['adb', *args], stderr=subprocess.STDOUT, timeout=35)
+
+          def ui():
+              adb('shell', 'uiautomator', 'dump', '/sdcard/gym-slot-ui.xml')
+              return list(ET.fromstring(adb('exec-out', 'cat', '/sdcard/gym-slot-ui.xml')).iter('node'))
+
+          def find(pattern):
+              nodes = []
+              for _ in range(10):
+                  try:
+                      nodes = ui()
+                  except (subprocess.SubprocessError, ET.ParseError):
+                      time.sleep(1)
+                      continue
+                  for node in nodes:
+                      if re.fullmatch(pattern, node.get('text', ''), flags=re.IGNORECASE):
+                          return node, nodes
+                  time.sleep(1)
+              labels = [node.get('text') for node in nodes if node.get('text')]
+              raise AssertionError(f'Missing {pattern}. Visible text: {labels}')
+
+          def tap(pattern):
+              node, _ = find(pattern)
+              x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.attrib['bounds']))
+              adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+          ending = r'Booked until (?:\d{1,2} [A-Za-z]{3}, )?11:59 PM SGT'
+          ready = re.escape('Main Door selected. Tap Unlock when you are at the door.')
+          adb('shell', 'am', 'start', '-W', '-n', 'dev.gymnow.ark/.MainActivity')
+          tap('Bishan')
+          tap('Book now')
+          print('Book now showed:', find(ending)[0].get('text'))
+          find(ready)
+
+          tap('Account')
+          tap('Check entry only')
+          find(r'Bishan · Entry only · arkkies\.com')
+          print('Entry only showed:', find(ending)[0].get('text'))
+          find(ready)
+
+          tap('Gym')
+          tap('Keat Hong')
+          _, nodes = find(r'Gym set to Keat Hong\..+')
+          assert not any('Booked until' in node.get('text', '') for node in nodes)
+          tap('Account')
+          tap('Check entry only')
+          _, nodes = find(re.escape('No current booking at Keat Hong. Tap Book now to reserve a slot.'))
+          assert not any('Booked until' in node.get('text', '') for node in nodes)
+          print('Changing gyms cleared the time, and a missing booking did not display it.')
+          PY
