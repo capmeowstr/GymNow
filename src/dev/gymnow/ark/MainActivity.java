@@ -82,7 +82,7 @@ public final class MainActivity extends Activity {
             entryScript = asset("entry-selector.js");
             loginScript = asset("login.js");
         }
-        catch (Exception error) { showError("App files could not be loaded. Reinstall Gym Now."); return; }
+        catch (Exception error) { showError("App files could not be loaded. Reinstall GymTime."); return; }
         // A restored task may still carry the original launcher intent. Wait for a
         // fresh intent or a button press before running a flow in that task.
         launchPending = saved == null;
@@ -118,7 +118,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout top = new LinearLayout(this); top.setOrientation(LinearLayout.VERTICAL);
         top.setPadding(dp(16), dp(12), dp(16), dp(10)); top.setBackgroundColor(DARK);
-        TextView title = new TextView(this); title.setText("Gym Now"); title.setTextSize(23);
+        TextView title = new TextView(this); title.setText("GymTime"); title.setTextSize(23);
         title.setTextColor(Color.WHITE); title.setTypeface(null, 1); top.addView(title);
         subtitle = new TextView(this); subtitle.setTextSize(12); subtitle.setTextColor(Color.rgb(200, 227, 217)); top.addView(subtitle);
         bookingEnd = new TextView(this);
@@ -490,7 +490,7 @@ public final class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(22), dp(8), dp(22), dp(8));
         TextView explanation = new TextView(this);
-        explanation.setText("Enter your Ark login once. After Ark verifies it, Gym Now encrypts it on this phone and signs you back in when needed.");
+        explanation.setText("Enter your Ark login once. After Ark verifies it, GymTime encrypts it on this phone and signs you back in when needed.");
         form.addView(explanation);
         EditText email = new EditText(this); email.setSingleLine(true); email.setHint("Ark email address");
         email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
@@ -516,7 +516,7 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
     private void accountMenu() {
-        String destination = prefs.getBoolean("chrome", false) ? "Keep entry inside Gym Now (auto Main Door)" : "Open entry in Chrome (choose door there)";
+        String destination = prefs.getBoolean("chrome", false) ? "Keep entry inside GymTime (auto Main Door)" : "Open entry in Chrome (choose door there)";
         String[] actions = {"Save Ark login / change password", "Forget saved password",
             "Switch Ark account / sign out", "Choose subscription again", destination,
             "Check entry only", "Add Entry only to home screen", "About & privacy"};
@@ -530,25 +530,25 @@ public final class MainActivity extends Activity {
                     .setMessage("Automatic sign-in will stop. Your current Ark session stays signed in until it expires.")
                     .setPositiveButton("Forget", (d,w) -> {
                         try { vault.clear(); status.setText("Saved password removed from this phone."); }
-                        catch (Exception error) { status.setText("Saved password could not be fully removed. Clear Gym Now’s app storage in Android Settings."); }
+                        catch (Exception error) { status.setText("Saved password could not be fully removed. Clear GymTime’s app storage in Android Settings."); }
                     }).setNegativeButton("Cancel", null).show();
             } else if (which == 2) new AlertDialog.Builder(this).setTitle("Sign out and forget login?")
-                .setMessage("This removes the saved password and Ark sign-in from Gym Now on this phone.")
+                .setMessage("This removes the saved password and Ark sign-in from GymTime on this phone.")
                 .setPositiveButton("Sign out", (d,w) -> signOut()).setNegativeButton("Cancel", null).show();
             else if (which == 3) { prefs.edit().remove("passId").apply(); status.setText("You can choose a subscription on the next new booking."); }
             else if (which == 4) {
                 boolean chrome = !prefs.getBoolean("chrome", false); prefs.edit().putBoolean("chrome", chrome).apply();
-                status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside Gym Now." : "Entry stays in Gym Now and Main Door is selected automatically.");
+                status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside GymTime." : "Entry stays in GymTime and Main Door is selected automatically.");
             } else if (which == 5) begin(true);
             else if (which == 6) pinEntryShortcut();
-            else new AlertDialog.Builder(this).setTitle("Gym Now · 0.3.5 · unofficial")
+            else new AlertDialog.Builder(this).setTitle("GymTime · 0.3.5 · unofficial")
                 .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. Main Door selection and booking stay as before. Unlock remains on Ark’s page.")
                 .setPositiveButton("OK", null).show();
         }).show();
     }
     private void signOut() {
         try { vault.clear(); }
-        catch (Exception error) { showError("Saved login could not be removed. Clear Gym Now’s app storage in Android Settings before switching accounts."); return; }
+        catch (Exception error) { showError("Saved login could not be removed. Clear GymTime’s app storage in Android Settings before switching accounts."); return; }
         resetLogin(); runToken = ""; wantRun = false; selectingDoor = false; automaticLoginTried = true;
         prefs.edit().remove("passId").apply(); clearEntry(); setBusy(false);
         web.stopLoading(); pageReady = false;
