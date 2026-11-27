@@ -46,10 +46,11 @@ function createArkGymEngine(configuration) {
     }
     const accountScope = String(session.identity.id);
     if (configuration.expectedIdentity && accountScope !== configuration.expectedIdentity)
-      fail('A different Ark account is signed in. Use Account → Switch Ark account before booking.');
+      fail('A different Ark account is signed in. Use Account → Switch Ark account before continuing.');
     notify('Checking your current booking…');
     let booking = current(await readBookings(), now());
     if (booking) return open(booking, true);
+    if (configuration.entryOnly === true) return null;
     notify('Checking your active gym subscription…');
     const subscriptions = array(await request('/customer/subscription/active'), 'active_subscriptions');
     const passes = subscriptions.filter(s => s && s.subscription && s.subscription.id && s.pass && typeof s.pass.name === 'string' &&

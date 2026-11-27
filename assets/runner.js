@@ -48,11 +48,12 @@
     });
   }
   try {
-    await createArkGymEngine(config).run({
+    const result = await createArkGymEngine(config).run({
       request, pending, choosePass,
       notify: text => signal('status', text),
       openEntry: async id => signal('done', id)
     });
+    if (result === null) signal('no-booking');
   } catch (error) {
     signal(error.code === 'AUTH' ? 'auth' : 'error', error.message || 'The request failed. Check your booking in Ark.');
   }
