@@ -21,6 +21,8 @@ Android 8.0 or later · Eligible Ark subscription required
 
 Use **Entry only** to check an existing booking without reserving a slot. Use **Open Ark website** to check or book manually.
 
+![Entry only preview showing the home-screen shortcut, Main Door selection, and the result after a slot ends](docs/entry-only-preview.png)
+
 <details>
 <summary>All 19 Ark Grit outlets</summary>
 
@@ -53,3 +55,11 @@ Use **Entry only** to check an existing booking without reserving a slot. Use **
 Sign in on Ark's website inside the app. Saving your login is optional under **Account**. Saved credentials are encrypted on your phone using Android Keystore. GymTime has no analytics or separate account server.
 
 [Privacy details](docs/guide.md#credential-storage-and-privacy) · [Build from source](docs/guide.md#build-from-source) · [MIT License](LICENSE)
+
+## Illustrated quick start
+
+This original comic shows v0.3.2. In v1.2.1, GymTime opens the gym picker first. Choose an outlet, then tap **Sign in to Ark** if needed.
+
+<a href="docs/gym-now-quick-start.png">
+  <img src="docs/gym-now-quick-start.png" alt="Four-panel stick-figure walkthrough showing how to choose a gym, sign in, and book an Ark Grit slot" width="460">
+</a>
