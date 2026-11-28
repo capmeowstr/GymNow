@@ -43,10 +43,17 @@ public final class MainActivity extends Activity {
     private static final int DARK = Color.rgb(19, 60, 57);
     private static final String ACTION_ENTRY_ONLY = "dev.gymnow.ark.ENTRY_ONLY";
     private static final String STATE_ENTRY_ONLY = "entryOnly";
+    // Verified Ark booking IDs only. A blank ID opens the official outlet picker;
+    // never invent a booking destination for a newly opened branch.
     private static final String[][] GYMS = {
-        {"AGRKHG01", "Keat Hong"}, {"AGRBIS01", "Bishan"}, {"AGRHUG01", "Hougang 423"},
-        {"AGRCCK01", "Choa Chu Kang"}, {"AGRJUR01", "Jurong West 722"}, {"AGRJUR02", "Jurong West 724"},
-        {"AGRGYL01", "Geylang"}, {"AGRSRN01", "Serangoon North 534"}, {"AGRSRN02", "Serangoon North 533"}
+        {"AGRBIS01", "Bishan"}, {"", "Bishan North"}, {"", "Marymount"},
+        {"", "Geylang West"}, {"", "Buangkok"}, {"AGRCCK01", "Choa Chu Kang"},
+        {"AGRKHG01", "Keat Hong"}, {"", "Farrer Park"},
+        {"", "Hougang 422"}, {"AGRHUG01", "Hougang 423"},
+        {"", "Jurong Spring"}, {"AGRJUR01", "Jurong West 722"},
+        {"AGRJUR02", "Jurong West 724"}, {"", "Downtown East"},
+        {"AGRSRN02", "Serangoon North 533"}, {"AGRSRN01", "Serangoon North 534"},
+        {"", "Telok Ayer"}, {"", "Fuchun"}, {"", "Woodlands"}
     };
     private WebView web;
     private SharedPreferences prefs;
@@ -385,9 +392,13 @@ public final class MainActivity extends Activity {
     private void selectGym() {
         if (busy || signingIn || loginDialogVisible || gymDialog != null || destroyed) return;
         String[] names = new String[GYMS.length + 1];
-        for (int i=0; i<GYMS.length; i++) names[i] = GYMS[i][1]; names[GYMS.length] = "Another Ark outlet ID";
+        for (int i=0; i<GYMS.length; i++) names[i] = GYMS[i][1] + (GYMS[i][0].isEmpty() ? " · Ark portal" : "");
+        names[GYMS.length] = "Another Ark outlet ID";
         showGymDialog(new AlertDialog.Builder(this).setTitle("Choose gym").setItems(names, (dialog, which) -> {
-            if (which < GYMS.length) setGym(GYMS[which][0]);
+            if (which < GYMS.length) {
+                if (GYMS[which][0].isEmpty()) openArkOutletPicker(GYMS[which][1]);
+                else setGym(GYMS[which][0]);
+            }
             else {
                 android.widget.EditText input = new android.widget.EditText(this); input.setSingleLine(true); input.setHint("e.g. AGRKHG01");
                 showGymDialog(new AlertDialog.Builder(this).setTitle("Ark outlet ID").setView(input)
@@ -397,6 +408,13 @@ public final class MainActivity extends Activity {
                     }).setNegativeButton("Cancel", null).create());
             }
         }).create());
+    }
+    private void openArkOutletPicker(String gymName) {
+        // Don't persist an unverified outlet ID or submit a booking for it.
+        wantRun = false; selectingDoor = false; runToken = "";
+        clearEntry(); setBusy(false);
+        status.setText(gymName + ": select this branch in Ark's official portal. One-tap booking is not yet available for this location.");
+        web.loadUrl("https://arkkies.com/portal/home");
     }
     private void showGymDialog(AlertDialog dialog) {
         gymDialog = dialog;
