@@ -6,6 +6,11 @@ GymTime is an unofficial Android app for booking the current slot at your Ark Gr
 
 Android 8.0 or later · Eligible Ark subscription required
 
+<p>
+  <img src="docs/gymtime-choose-gym.png" alt="GymTime outlet picker with the search field and Ark Grit branches" width="255">
+  <img src="docs/gymtime-account-entry.png" alt="GymTime Account and entry menu with saved login and Entry only controls" width="255">
+</p>
+
 ## Get started
 
 1. Install the APK. If Android asks, allow installs from the app you used to open it.
