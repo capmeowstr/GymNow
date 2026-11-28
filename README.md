@@ -6,11 +6,6 @@ GymTime is an unofficial Android app for booking the current slot at your Ark Gr
 
 Android 8.0 or later · Eligible Ark subscription required
 
-<p>
-  <img src="docs/gymtime-choose-gym.png" alt="GymTime outlet picker with the search field and Ark Grit branches" width="255">
-  <img src="docs/gymtime-account-entry.png" alt="GymTime Account and entry menu with saved login and Entry only controls" width="255">
-</p>
-
 ## Get started
 
 1. Install the APK. If Android asks, allow installs from the app you used to open it.
@@ -20,8 +15,6 @@ Android 8.0 or later · Eligible Ark subscription required
 **Coming from v0.3.2?** Uninstall it first, then install v1.2.1. The signing key changed, so Android requires a fresh install. You'll need to choose your gym and sign in again.
 
 Use **Entry only** to check an existing booking without reserving a slot. Use **Open Ark website** to check or book manually.
-
-![Entry only preview showing the home-screen shortcut, Main Door selection, and the result after a slot ends](docs/entry-only-preview.png)
 
 <details>
 <summary>All 19 Ark Grit outlets</summary>
@@ -56,10 +49,14 @@ Sign in on Ark's website inside the app. Saving your login is optional under **A
 
 [Privacy details](docs/guide.md#credential-storage-and-privacy) · [Build from source](docs/guide.md#build-from-source) · [MIT License](LICENSE)
 
-## Illustrated quick start
+## Illustrated guide
 
-This original comic shows v0.3.2. In v1.2.1, GymTime opens the gym picker first. Choose an outlet, then tap **Sign in to Ark** if needed.
+[![Entry only shortcut and Ark Remote Entry screen](docs/entry-only-preview.png)](docs/entry-only-preview.png)
+
+**Original quick-start comic (v0.3.2)**
+
+The current app opens the gym picker first. Use the steps above for v1.2.1.
 
 <a href="docs/gym-now-quick-start.png">
-  <img src="docs/gym-now-quick-start.png" alt="Four-panel stick-figure walkthrough showing how to choose a gym, sign in, and book an Ark Grit slot" width="460">
+  <img src="docs/gym-now-quick-start.png" alt="Stick-figure tutorial showing how to choose a gym, sign in, and book an Ark Grit slot" width="440">
 </a>
