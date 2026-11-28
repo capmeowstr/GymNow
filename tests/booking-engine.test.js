@@ -1,7 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const createEngine = require('../assets/booking-engine.js');
-const engine = createEngine();
+const engine = createEngine({ outlet: 'AGRKHG01' });
+test('missing outlet stops before a request can be sent', () => {
+  assert.throws(() => createEngine(), /Invalid gym ID/);
+});
+
 const clone = value => JSON.parse(JSON.stringify(value));
 const instant = Date.parse('2026-10-20T11:00:00+08:00');
 const active = { id: 'existing', purpose_type: 'gym-time', time_start: '2026-10-20T09:00:00+08:00',
@@ -118,7 +122,7 @@ test('keeps an uncertain attempt marker and does not automatically resubmit', as
   await assert.rejects(f.run(), /earlier booking attempt/); assert.equal(f.posts().length, 1);
 });
 test('clears the attempt marker after an explicit rejected request', async () => {
-  const f = fixture({ noCreation: true, postError: Object.assign(new Error('Slot full'), { status: 409 }) });
+  const f = fixture({ noCreation: true, postError: Object.assign(new Error('Slot full'), { status: 422 }) });
   await assert.rejects(f.run(), /Slot full/); assert.equal(f.records.size, 0);
 });
 test('authentication failure never creates a booking', async () => {
@@ -178,4 +182,14 @@ test('a malformed outlet cannot become an API path', () => {
 test('a null empty booking collection can be booked normally', async () => {
   const f = fixture({ nullBookings: true });
   await f.run(); assert.equal(f.posts().length, 1); assert.deepEqual(f.opened, ['new']);
+});
+
+test('an unresolved booking conflict stays protected against a second submission', async () => {
+  const postError = Object.assign(new Error('Conflict'), { status: 409 });
+  const first = fixture({ noCreation: true, postError });
+  await assert.rejects(first.run(), /could not be verified/);
+  assert.equal(first.posts().length, 1);
+  const retry = fixture({ records: first.records });
+  await assert.rejects(retry.run(), /uncertain result/);
+  assert.equal(retry.posts().length, 0);
 });

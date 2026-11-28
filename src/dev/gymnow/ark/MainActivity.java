@@ -13,7 +13,9 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -24,9 +26,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,24 +41,17 @@ import org.json.JSONTokener;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int DARK = Color.rgb(19, 60, 57);
     private static final String ACTION_ENTRY_ONLY = "dev.gymnow.ark.ENTRY_ONLY";
     private static final String STATE_ENTRY_ONLY = "entryOnly";
-    // Verified Ark booking IDs only. A blank ID opens the official outlet picker;
-    // never invent a booking destination for a newly opened branch.
-    private static final String[][] GYMS = {
-        {"AGRBIS01", "Bishan"}, {"", "Bishan North"}, {"", "Marymount"},
-        {"AGRGYL01", "Geylang West"}, {"", "Buangkok"}, {"AGRCCK01", "Choa Chu Kang"},
-        {"AGRKHG01", "Keat Hong"}, {"", "Farrer Park"},
-        {"", "Hougang 422"}, {"AGRHUG01", "Hougang 423"},
-        {"", "Jurong Spring"}, {"AGRJUR01", "Jurong West 722"},
-        {"AGRJUR02", "Jurong West 724"}, {"", "Downtown East"},
-        {"AGRSRN02", "Serangoon North 533"}, {"AGRSRN01", "Serangoon North 534"},
-        {"", "Telok Ayer"}, {"", "Fuchun"}, {"", "Woodlands"}
-    };
+    private final Map<String, String> outlets = new LinkedHashMap<>();
     private WebView web;
     private SharedPreferences prefs;
     private CredentialVault vault;
@@ -65,7 +62,7 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     private AlertDialog gymDialog;
     private boolean busy, wantRun, pageReady, destroyed, selectingDoor, doorCheckInFlight;
-    private boolean entryOnly, launchPending;
+    private boolean entryOnly, launchPending, clearOutletHistory;
     private boolean signingIn, loginStarted, automaticLoginTried, manualLogin, loginDialogVisible;
     private String runToken = "", lastEntry = "", script, entryScript, loginScript;
     private String loginToken = "", loginIdentifier = "", loginPassword = "", expectedIdentity = "";
@@ -82,14 +79,19 @@ public final class MainActivity extends Activity {
         if (!prefs.getBoolean("mainDoorUpdate", false)) {
             prefs.edit().putBoolean("chrome", false).putBoolean("mainDoorUpdate", true).apply();
         }
-        buildScreen();
-        configureWebView();
         try {
+            loadOutlets();
             script = asset("booking-engine.js") + "\n" + asset("runner.js");
             entryScript = asset("entry-selector.js");
             loginScript = asset("login.js");
         }
-        catch (Exception error) { showError("App files could not be loaded. Reinstall GymTime."); return; }
+        catch (Exception error) {
+            new AlertDialog.Builder(this).setMessage("App files could not be loaded. Reinstall GymTime.")
+                .setPositiveButton("Close", (dialog, which) -> finish()).setCancelable(false).show();
+            return;
+        }
+        buildScreen();
+        configureWebView();
         // A restored task may still carry the original launcher intent. Wait for a
         // fresh intent or a button press before running a flow in that task.
         launchPending = saved == null;
@@ -180,6 +182,11 @@ public final class MainActivity extends Activity {
                 pageReady = false; pageGeneration++; doorCheckInFlight = false;
             }
             @Override public void onPageFinished(WebView view, String url) {
+                if (clearOutletHistory && url != null && url.equals(view.getUrl()) &&
+                        (url.equals("about:blank") || url.equals(AppPolicy.bookingStartUrl(outlet())) || isLoginPage(url))) {
+                    clearOutletHistory = false;
+                    view.clearHistory();
+                }
                 pageReady = true; CookieManager.getInstance().flush(); maybeLogin(); maybeRun(); maybeSelectDoor();
                 if (isLoginPage(url) && !signingIn && !vault.hasLogin())
                     status.setText("Sign in below, or use Account → Save Ark login to remember your password.");
@@ -193,11 +200,24 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private String outlet() { return prefs.getString("outlet", ""); }
+    private void loadOutlets() throws Exception {
+        JSONArray directory = new JSONArray(asset("outlets.json"));
+        for (int i = 0; i < directory.length(); i++) {
+            JSONObject outlet = directory.getJSONObject(i);
+            String id = outlet.getString("id"), name = outlet.getString("name");
+            if (!AppPolicy.validOutlet(id) || name.isEmpty() || outlets.containsKey(id)) {
+                throw new IllegalStateException("Invalid gym directory");
+            }
+            outlets.put(id, name);
+        }
+        if (outlets.isEmpty()) throw new IllegalStateException("Empty gym directory");
+    }
+    private String outlet() {
+        String selected = prefs.getString("outlet", "");
+        return outlets.containsKey(selected) ? selected : "";
+    }
     private String gymName() {
-        String selected = outlet();
-        for (String[] pair : GYMS) if (pair[0].equals(selected)) return pair[1];
-        return AppPolicy.validOutlet(selected) ? selected : "Choose gym";
+        return outlets.getOrDefault(outlet(), "Choose gym");
     }
     private void updateSubtitle() {
         subtitle.setText(gymName() + (entryOnly ? " · Entry only · arkkies.com" : " · Official sign-in: arkkies.com · Unofficial helper"));
@@ -332,19 +352,23 @@ public final class MainActivity extends Activity {
             JSONArray array = new JSONArray(json); if (array.length() < 1 || array.length() > 30) throw new Exception();
             String[] labels = new String[array.length()];
             for (int i=0; i<labels.length; i++) labels[i] = array.getJSONObject(i).getString("name");
+            String choiceToken = runToken;
             new AlertDialog.Builder(this).setTitle("Use subscription for this booking")
                 .setItems(labels, (d, selected) -> {
                     try {
+                        if (!busy || !choiceToken.equals(runToken)) return;
                         String id = array.getJSONObject(selected).getString("id");
                         prefs.edit().putString("passId", id).apply();
                         JSONObject result = new JSONObject(); result.put("token", runToken); result.put("id", id);
                         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:" + result.toString() + "}));", null);
-                    } catch (Exception error) { cancelChoice(); }
-                }).setNegativeButton("Cancel", (d, w) -> cancelChoice()).setOnCancelListener(d -> cancelChoice()).show();
+                    } catch (Exception error) { cancelChoice(choiceToken); }
+                }).setNegativeButton("Cancel", (d, w) -> cancelChoice(choiceToken))
+                .setOnCancelListener(d -> cancelChoice(choiceToken)).show();
         } catch (Exception error) { wantRun = false; setBusy(false); showError("Subscription choices could not be loaded. Use the Ark portal."); }
     }
-    private void cancelChoice() {
-        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:{token:" + JSONObject.quote(runToken) + ",id:null}}));", null);
+    private void cancelChoice(String token) {
+        if (!busy || !token.equals(runToken)) return;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:{token:" + JSONObject.quote(token) + ",id:null}}));", null);
     }
     private void showBookingEnd(String value) {
         try { bookingEndsAt = value == null ? 0 : Long.parseLong(value); }
@@ -391,43 +415,72 @@ public final class MainActivity extends Activity {
     }
     private void selectGym() {
         if (busy || signingIn || loginDialogVisible || gymDialog != null || destroyed) return;
-        String[] names = new String[GYMS.length + 1];
-        for (int i=0; i<GYMS.length; i++) names[i] = GYMS[i][1] + (GYMS[i][0].isEmpty() ? " · Ark portal" : "");
-        names[GYMS.length] = "Another Ark outlet ID";
-        showGymDialog(new AlertDialog.Builder(this).setTitle("Choose gym").setItems(names, (dialog, which) -> {
-            if (which < GYMS.length) {
-                if (GYMS[which][0].isEmpty()) openArkOutletPicker(GYMS[which][1]);
-                else setGym(GYMS[which][0]);
+        LinearLayout picker = new LinearLayout(this);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        picker.setFocusableInTouchMode(true);
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("Search gyms");
+        LinearLayout.LayoutParams searchLayout = new LinearLayout.LayoutParams(-1, -2);
+        searchLayout.setMargins(dp(20), 0, dp(20), 0);
+        picker.addView(search, searchLayout);
+
+        ListView list = new ListView(this);
+        ArrayAdapter<String> names = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        list.setAdapter(names);
+        picker.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView empty = new TextView(this);
+        empty.setText("No matching gyms");
+        empty.setPadding(dp(20), dp(12), dp(20), 0);
+        picker.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
+        list.setEmptyView(empty);
+
+        ArrayList<String> matchingIds = new ArrayList<>();
+        filterGyms("", matchingIds, names);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                filterGyms(s.toString(), matchingIds, names);
             }
-            else {
-                android.widget.EditText input = new android.widget.EditText(this); input.setSingleLine(true); input.setHint("e.g. AGRKHG01");
-                showGymDialog(new AlertDialog.Builder(this).setTitle("Ark outlet ID").setView(input)
-                    .setPositiveButton("Save", (d,w) -> {
-                        String value = input.getText().toString().trim().toUpperCase(java.util.Locale.ROOT);
-                        if (AppPolicy.validOutlet(value)) setGym(value); else showError("Enter a valid Ark outlet ID.");
-                    }).setNegativeButton("Cancel", null).create());
-            }
-        }).create());
-    }
-    private void openArkOutletPicker(String gymName) {
-        // Don't persist an unverified outlet ID or submit a booking for it.
-        wantRun = false; selectingDoor = false; runToken = "";
-        clearEntry(); setBusy(false);
-        status.setText(gymName + ": select this branch in Ark's official portal. One-tap booking is not yet available for this location.");
-        web.loadUrl("https://arkkies.com/portal/home");
-    }
-    private void showGymDialog(AlertDialog dialog) {
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Choose gym").setView(picker)
+            .setNegativeButton("Cancel", null).create();
+        list.setOnItemClickListener((parent, row, position, id) -> {
+            String selected = matchingIds.get(position);
+            dialog.dismiss();
+            setGym(selected);
+        });
         gymDialog = dialog;
         dialog.setOnDismissListener(d -> { if (gymDialog == dialog) gymDialog = null; });
+        picker.requestFocus();
         dialog.show();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    }
+    private void filterGyms(String query, ArrayList<String> matchingIds, ArrayAdapter<String> names) {
+        String term = query.trim().toLowerCase(Locale.ROOT);
+        matchingIds.clear();
+        names.setNotifyOnChange(false);
+        names.clear();
+        for (Map.Entry<String, String> outlet : outlets.entrySet()) {
+            if (!outlet.getValue().toLowerCase(Locale.ROOT).contains(term)) continue;
+            matchingIds.add(outlet.getKey());
+            names.add(outlet.getValue());
+        }
+        names.notifyDataSetChanged();
     }
     private void setGym(String value) {
-        if (wantRun || selectingDoor) {
-            web.stopLoading();
-            pageReady = false;
-        }
+        if (!outlets.containsKey(value)) return;
+        if (value.equals(outlet())) return;
+
+        // Keep the old entry page from remaining actionable after an outlet switch.
         wantRun = false; selectingDoor = false; runToken = "";
-        prefs.edit().putString("outlet", value).remove("passId").apply(); updateSubtitle();
+        web.stopLoading(); pageReady = false; clearOutletHistory = true;
+        web.loadUrl("about:blank");
+        prefs.edit().putString("outlet", value).remove("passId").apply();
+        updateSubtitle();
         clearEntry();
         setBusy(false);
         status.setText("Gym set to " + gymName() + ". To continue, " + retryAction() + ".");
@@ -559,8 +612,8 @@ public final class MainActivity extends Activity {
                 status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside GymTime." : "Entry stays in GymTime and Main Door is selected automatically.");
             } else if (which == 5) begin(true);
             else if (which == 6) pinEntryShortcut();
-            else new AlertDialog.Builder(this).setTitle("GymTime · 0.3.5 · unofficial")
-                .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. Main Door selection and booking stay as before. Unlock remains on Ark’s page.")
+            else new AlertDialog.Builder(this).setTitle("About GymTime")
+                .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an expired session gets one automatic login attempt per launch. GymTime is unofficial and is not affiliated with Ark Grit. Unlock remains on Ark’s page.")
                 .setPositiveButton("OK", null).show();
         }).show();
     }
@@ -613,7 +666,8 @@ public final class MainActivity extends Activity {
         if (signingIn) {
             resetLogin(); web.stopLoading(); wantRun = false; setBusy(false);
             status.setText("Sign-in cancelled. To continue, " + retryAction() + ".");
-        } else if (web.canGoBack() && !busy) web.goBack(); else super.onBackPressed();
+        } else if (web != null && !clearOutletHistory && web.canGoBack() && !busy) web.goBack();
+        else super.onBackPressed();
     }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
     @Override protected void onDestroy() {

@@ -1,0 +1,21 @@
+[
+  {"id": "AGRBIS01", "name": "Bishan"},
+  {"id": "AGRBSN01", "name": "Bishan North"},
+  {"id": "AGRBGK01", "name": "Buangkok"},
+  {"id": "AGRCCK01", "name": "Choa Chu Kang"},
+  {"id": "AGRDTE01", "name": "Downtown East"},
+  {"id": "AGRFRP01", "name": "Farrer Park"},
+  {"id": "AGRFCN01", "name": "Fuchun"},
+  {"id": "AGRGYL01", "name": "Geylang West"},
+  {"id": "AGRHUG02", "name": "Hougang 422"},
+  {"id": "AGRHUG01", "name": "Hougang 423"},
+  {"id": "AMOJSC01", "name": "Jurong Spring CC"},
+  {"id": "AGRJUR01", "name": "Jurong West 722"},
+  {"id": "AGRJUR02", "name": "Jurong West 724"},
+  {"id": "AGRKHG01", "name": "Keat Hong"},
+  {"id": "AGRMRM01", "name": "Marymount"},
+  {"id": "AGRSRN02", "name": "Serangoon North 533"},
+  {"id": "AGRSRN01", "name": "Serangoon North 534"},
+  {"id": "AGRTLA01", "name": "Telok Ayer"},
+  {"id": "AGRWDL01", "name": "Woodlands"}
+]

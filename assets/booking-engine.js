@@ -2,9 +2,9 @@
 function createArkGymEngine(configuration) {
   'use strict';
   configuration = configuration || {};
-  const outlet = configuration.outlet || 'AGRKHG01';
+  const outlet = configuration.outlet;
   const gymName = configuration.gymName || 'the selected gym';
-  if (!/^[A-Z0-9]{6,16}$/.test(outlet)) throw new Error('Invalid gym ID.');
+  if (typeof outlet !== 'string' || !/^[A-Z0-9]{6,16}$/.test(outlet)) throw new Error('Invalid gym ID.');
   const base = '/brand/outlet/booking';
   const fail = message => { throw new Error(message); };
   function timestamp(value) {
@@ -81,7 +81,7 @@ function createArkGymEngine(configuration) {
     booking = current(await readBookings(), now());
     if (booking) return open(booking, true);
     if (!contains(selection.selection_date_time_start, selection.selection_date_time_end, now())) {
-      fail('The time slot changed while checking. Run Gym Now again.');
+      fail('The time slot changed while checking. Try Book now again.');
     }
     const signature = [accountScope, outlet, selection.slot.id, selection.selection_date_time_start,
       selection.selection_date_time_end].join('|');
@@ -105,7 +105,9 @@ function createArkGymEngine(configuration) {
       if (pending) pending.clear(signature);
       return open(booking, false);
     }
-    if (postError && postError.status >= 400 && postError.status < 500) {
+    // A timeout or conflict can mean that an attempt is already in flight.
+    if (postError && postError.status >= 400 && postError.status < 500 &&
+        postError.status !== 408 && postError.status !== 409) {
       if (pending) pending.clear(signature);
       fail(postError.message);
     }

@@ -1,45 +1,59 @@
 # GymTime
 
-**Book your current Ark Grit gym slot in one tap.** GymTime checks for an existing booking first, then opens Ark’s entry page.
+GymTime is an unofficial Android app for booking the current slot at your Ark Grit gym. It checks for an existing booking before reserving a slot and opens Ark’s Remote Entry when it finds one.
 
-[**Download APK v0.3.2**](https://github.com/capmeowstr/GymNow/releases/download/v0.3.2/Gym_Now_v0_3_2.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v0.3.2) · [Setup guide](docs/guide.md#first-launch)
+[**Download the stable Android APK (v0.3.2)**](https://github.com/capmeowstr/GymNow/releases/download/v0.3.2/Gym_Now_v0_3_2.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v0.3.2) · [Full guide](docs/guide.md)
 
-Android 8.0+ · Ark Grit account and eligible subscription required · Unofficial
+## Install and book
 
-## Booking end time
+1. Download the APK on Android 8.0 or later. If prompted, allow APK installs from the app you used to open the file.
+2. Open the app (labelled **Gym Now** in v0.3.2) and choose **Use website** or opt in to saving your Ark login. Tap **Gym** and choose your branch before signing in.
+3. Sign in to Ark and tap **Book now** if booking has yet to start. You need an Ark account and a subscription that covers your branch.
+4. At the gym, tap **Unlock** on Ark’s Remote Entry page.
 
-> **Booked until 8:30 PM SGT**
+![GymTime booking demonstration showing the gym picker and the Book now button](docs/booking-walkthrough.gif)
 
-The v0.3.5 source build shows this line in the header after **Book now** or **Entry only** verifies a current booking. Overnight slots show the date.
+The demonstration uses Android emulator screenshots with an illustrated entry step.
 
-## Entry only
+## Outlet coverage
 
-Already booked? In the **v0.3.4 source build**, open **Account → Add Entry only to home screen**. Tap the shortcut at the gym to open Ark’s Remote Entry for your current booking. You can tap **Book now** separately when you need to reserve a slot.
+The published v0.3.2 APK offers one-tap booking at Bishan, Choa Chu Kang, Geylang West, Hougang 423, Jurong West 722 and 724, Keat Hong, and Serangoon North 533 and 534.
 
-[![Entry only design preview showing the Android shortcut, a current booking ready for Remote Entry, and the message after a slot ends](docs/entry-only-preview.png)](docs/guide.md#entry-only)
+The v1.2.0 source adds one-tap booking for the full list below, a searchable picker, the **Entry only** shortcut, and booking end-time display in Singapore time. The stable download is v0.3.2.
 
-*Illustrated feature preview.*
+<details>
+<summary>All 19 Ark Grit outlets in v1.2.0 source</summary>
 
-## Outlet coverage (source only)
+| Outlet | Booking ID |
+| --- | --- |
+| Bishan | AGRBIS01 |
+| Bishan North | AGRBSN01 |
+| Buangkok | AGRBGK01 |
+| Choa Chu Kang | AGRCCK01 |
+| Downtown East | AGRDTE01 |
+| Farrer Park | AGRFRP01 |
+| Fuchun | AGRFCN01 |
+| Geylang West | AGRGYL01 |
+| Hougang 422 | AGRHUG02 |
+| Hougang 423 | AGRHUG01 |
+| Jurong Spring CC | AMOJSC01 |
+| Jurong West 722 | AGRJUR01 |
+| Jurong West 724 | AGRJUR02 |
+| Keat Hong | AGRKHG01 |
+| Marymount | AGRMRM01 |
+| Serangoon North 533 | AGRSRN02 |
+| Serangoon North 534 | AGRSRN01 |
+| Telok Ayer | AGRTLA01 |
+| Woodlands | AGRWDL01 |
 
-The latest source picker lists all **19 Ark Grit outlets** shown on Ark's official website. Nine have verified booking IDs and retain one-tap booking. For the other ten, the picker labels them **Ark portal** and opens the official Ark website for manual selection and booking rather than guessing an outlet ID.
+Ark’s web app calls Geylang West “Geylang” and uses the existing Jurong Spring CC ID from its Ark Move days. [Official Ark web client](https://arkkies.com/app.bundle.js) · [Ark Grit locations](https://join.arkkies.com/arkkies/arkgrit/)
 
-**The linked signed v0.3.2 APK has not been rebuilt** and still contains the older nine-outlet picker. This source change is not yet an installable update. No live booking for the ten newly listed outlets has been verified.
+</details>
 
-## One-tap booking
+## Privacy and licence
 
-[![Animated walkthrough showing how to choose an Ark Grit branch, tap Book now, and reach the entry step](docs/booking-walkthrough.gif)](docs/booking-walkthrough.gif)
+GymTime uses your Ark session. If you choose to save your login, GymTime encrypts it on the device using Android Keystore and sends login requests directly to Ark over HTTPS. The app has no analytics or separate account server. You can forget the saved password or sign out from **Account**.
 
-*The walkthrough uses screenshots from a clean Android emulator. The final entry step is illustrated.*
+GymTime is unofficial and is not affiliated with Ark Grit. The source code is available under the [MIT License](LICENSE). The launcher artwork is excluded from that licence.
 
-## Features
-
-- **One-tap booking.** Reuse your current booking or reserve the current slot at your chosen branch.
-- **Entry shortcut.** Open Ark’s Remote Entry and tap **Unlock** when you reach the door.
-- **Stay signed in.** Use the existing website session or opt in to saving your Ark login on the device.
-
-## Quick start
-
-[![Four-panel GymTime comic showing Use website, the Gym picker, Ark sign-in and Book now](docs/gym-now-quick-start.png)](docs/gym-now-quick-start.png)
-
-[Install and update](docs/guide.md#install-the-apk) · [Build from source](docs/guide.md#build-from-source) · [Privacy](docs/guide.md#credential-storage-and-privacy) · [MIT license](LICENSE)
+[Privacy and credential storage](docs/guide.md#credential-storage-and-privacy) · [Build from source](docs/guide.md#build-from-source)

@@ -39,7 +39,7 @@ To opt in or change your saved login later, choose
 
 ## Entry only
 
-Entry only is available in the v0.3.4 source build.
+Entry only is available in the v1.2.0 source build.
 
 1. Choose your gym. Open **Account → Add Entry only to home screen** and
    confirm in your Android launcher.
@@ -53,20 +53,19 @@ on launchers that don’t support pinning.
 
 ## Booking end time
 
-In the v0.3.5 source build, the header shows **Booked until** once GymTime
+In the v1.2.0 source build, the header shows **Booked until** once GymTime
 verifies your current booking. The time is in Singapore time. If the slot
 ends after midnight, the line includes the date. GymTime clears the line
 when the slot ends or when you change gyms.
 
-## What changed in v0.3.3
+## Gym picker in v1.2.0
 
 The signed download above is v0.3.2.
 
-- Choose your gym on first launch. The app waits for a selection before starting a booking.
-- Tap **Book now** to open Ark’s website for sign-in. **Account → Save Ark login**
-  is available if you choose to save your login on this phone.
-- Your gym stays selected for later launches. The booking shortcut checks for a
-  current booking before creating one.
+- Tap **Gym** and search by branch name. Your choice stays selected for later launches.
+- **Book now** checks for your current booking at the selected gym before attempting a reservation.
+- Changing gyms clears the prior entry link and subscription choice. If only one active
+  subscription covers the selected gym, GymTime uses it automatically.
 
 ## Saved-password behavior
 
@@ -124,12 +123,13 @@ No membership purchases are made. Door unlocking stays on Ark's page.
 
 ## Build from source
 
-Requirements: Linux x86-64, Java/JDK 17+, Python 3 and Node.js.
+The builder supports x86-64 Windows and Linux and requires JDK 17 or later, Python 3 and Node.js.
 
-Run `python3 build.py`. It downloads pinned Android platform/build tools from
-Google, verifies their checksums, runs tests and produces the signed APK. Set
-`GYM_NOW_TOOLCHAIN` to reuse an existing verified tool directory. No Gradle or
-bundled third-party runtime is required. Run `python3 build.py --unsigned` to build an aligned APK for release signing.
+Run `python build.py` on Windows or `python3 build.py` on Linux. The builder
+downloads the pinned SDK from Google, verifies its checksums, runs the unit
+tests and writes the locally signed APK to `build/`. Set `GYM_NOW_TOOLCHAIN` to
+reuse an existing tool directory. Add `--unsigned` to produce an aligned APK for
+release signing.
 
 The shared source archive contains no private signing key. Building it without
 the original private `.signing` directory generates a new local signing key,
@@ -140,12 +140,25 @@ Optional browser tests: install Playwright and Chromium, then run
 `node --test tests/entry-selector.test.js`. All browser fixtures intercept
 requests locally and do not contact Ark.
 
+## Android smoke test
+
+To smoke-test the APK on a disposable emulator with airplane mode on and
+Wi-Fi off, run:
+
+```sh
+python tests/android-smoke.py --serial emulator-5554 build/GymTime-v1.2.0-local.apk
+```
+
+The smoke test covers picker search, outlet persistence, Entry only launch
+and the offline error path.
+
+## References
+
 Public references:
 - https://arkkies.com/portal/home
 - https://arkkies.com/app.bundle.js
 - https://developer.android.com/privacy-and-security/keystore
 - https://developer.android.com/reference/android/webkit/WebView
-
 
 ## License
 

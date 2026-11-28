@@ -26,7 +26,16 @@
         throw error;
       }
       const text = await response.text();
-      return text ? JSON.parse(text) : {};
+      try {
+        return text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error('Ark returned an unreadable response. Check the Ark portal and try again.');
+      }
+    } catch (error) {
+      if (error.name === 'AbortError' || error.name === 'TypeError') {
+        throw new Error('Could not connect to Ark. Check your connection and try again.');
+      }
+      throw error;
     } finally { clearTimeout(timer); }
   }
   const pending = {
@@ -36,6 +45,7 @@
   };
   async function choosePass(passes) {
     if (config.passId && passes.some(p => p.id === config.passId)) return config.passId;
+    if (passes.length === 1) return passes[0].id;
     return new Promise((resolve, reject) => {
       function receive(event) {
         if (!event.detail || event.detail.token !== config.token) return;
