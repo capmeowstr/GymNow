@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     // never invent a booking destination for a newly opened branch.
     private static final String[][] GYMS = {
         {"AGRBIS01", "Bishan"}, {"", "Bishan North"}, {"", "Marymount"},
-        {"", "Geylang West"}, {"", "Buangkok"}, {"AGRCCK01", "Choa Chu Kang"},
+        {"AGRGYL01", "Geylang West"}, {"", "Buangkok"}, {"AGRCCK01", "Choa Chu Kang"},
         {"AGRKHG01", "Keat Hong"}, {"", "Farrer Park"},
         {"", "Hougang 422"}, {"AGRHUG01", "Hougang 423"},
         {"", "Jurong Spring"}, {"AGRJUR01", "Jurong West 722"},
