@@ -58,7 +58,11 @@ def main():
 
     adb('install', args.apk)
     launch('android.intent.action.MAIN')
-    find_label('Choose gym')
+    find_label('Search gyms')
+    tap_label('CANCEL')
+    for action in ('Sign in to Ark', 'Book now', 'Account'):
+        assert find_label(action).get('enabled') == 'false', action
+    tap_label('Choose gym')
     tap_label('Search gyms')
     adb('shell', 'input', 'text', 'zzz')
     find_label('No matching gyms')
@@ -70,19 +74,32 @@ def main():
 
     launch('android.intent.action.MAIN')
     find_label('Jurong Spring CC \u00b7 Official sign-in', prefix=True)
-    print('Jurong Spring CC remains selected after restarting the app.')
-    find_label('The Ark page could not load.', prefix=True)
+    find_label('Tap Book now for Jurong Spring CC.', prefix=True)
+    assert find_label('Book now').get('enabled') == 'true'
+    print('Returning launches remember the outlet and wait for Book now.')
+
+    tap_label('Account')
+    tap_label('Save Ark login / change password')
+    find_label('Remember Ark login')
+    tap_label('CANCEL')
+    find_label('Tap Book now for Jurong Spring CC.', prefix=True)
+
+    tap_label('Sign in to Ark')
+    find_label('The Ark page could not load. Check your connection, then tap Sign in to Ark.')
+    tap_label('Book now')
+    find_label('The Ark page could not load. Check your connection, then tap Book now.')
 
     tap_label('Gym')
     tap_label('Search gyms')
     adb('shell', 'input', 'text', 'woodlands')
     tap_label('Woodlands')
     find_label('Gym set to Woodlands.', prefix=True)
+    assert find_label('Book now').get('enabled') == 'true'
 
     launch(PACKAGE + '.ENTRY_ONLY')
     find_label('Woodlands \u00b7 Entry only', prefix=True)
     find_label('The Ark page could not load.', prefix=True)
-    print('Android smoke passed: search, empty results, outlet switching, persistence, Entry only and offline errors')
+    print('Android smoke passed: outlet-first setup, idle launches, explicit actions, Entry only and offline errors')
 
 
 if __name__ == '__main__':

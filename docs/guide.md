@@ -39,7 +39,7 @@ To opt in or change your saved login later, choose
 
 ## Entry only
 
-Entry only is available in the v1.2.0 source build.
+Entry only is available in the v1.2.1 source build.
 
 1. Choose your gym. Open **Account → Add Entry only to home screen** and
    confirm in your Android launcher.
@@ -53,19 +53,24 @@ on launchers that don’t support pinning.
 
 ## Booking end time
 
-In the v1.2.0 source build, the header shows **Booked until** once GymTime
+In the v1.2.1 source build, the header shows **Booked until** once GymTime
 verifies your current booking. The time is in Singapore time. If the slot
 ends after midnight, the line includes the date. GymTime clears the line
 when the slot ends or when you change gyms.
 
-## Gym picker in v1.2.0
+## Setup and booking in v1.2.1
 
 The signed download above is v0.3.2.
 
-- Tap **Gym** and search by branch name. Your choice stays selected for later launches.
-- **Book now** checks for your current booking at the selected gym before attempting a reservation.
-- Changing gyms clears the prior entry link and subscription choice. If only one active
-  subscription covers the selected gym, GymTime uses it automatically.
+1. On a fresh install, search for your branch in **Choose gym**. GymTime remembers your choice.
+2. Tap **Sign in to Ark** if needed. To opt into automatic sign-in, use **Account → Save Ark login**.
+3. Tap **Book now** when you want to reserve a slot. Opening GymTime or changing gyms
+   waits for this tap. The app checks for a current booking first.
+4. If a reservation is unavailable or you need to check the result, tap **Open Ark website**.
+   Your browser may ask you to sign in separately.
+
+Changing gyms clears the prior entry link and subscription choice. If only one active
+subscription covers the selected gym, GymTime uses it automatically.
 
 ## Saved-password behavior
 
@@ -75,10 +80,10 @@ CSRF token, submit the password to the exact official HTTPS login endpoint,
 then confirm `/sessions/whoami`. Both the current `identifier` field returned
 by Ark's flow and the older `password_identifier` field are supported.
 
-A failed sign-in gets no automatic retry in the same launch. Wrong passwords,
+An explicit booking or entry check gets at most one automatic sign-in attempt. Wrong passwords,
 rate limiting, unfamiliar flows and additional verification stop automation.
 Update the password through Account, or complete the official website login
-and tap Book now. A fresh app launch or explicit Book now starts a new attempt.
+and tap Book now. An explicit Book now or Entry only action starts a new attempt.
 If the saved credential cannot be decrypted, enter it again through Account.
 
 The saved account is checked against the returned Ark identity. Booking also
@@ -109,7 +114,7 @@ written to web storage, logged, or exported in the source archive. WebView
 remote debugging is disabled. There is no analytics or server account store.
 The only declared permission is Internet access. No accessibility/macro setup,
 contacts, location, notification or additional NFC permission is needed for
-an existing NFC task that launches this app.
+an existing NFC task that launches this app. A normal launch waits for Book now.
 
 ## Booking and entry behavior
 
@@ -146,7 +151,7 @@ To smoke-test the APK on a disposable emulator with airplane mode on and
 Wi-Fi off, run:
 
 ```sh
-python tests/android-smoke.py --serial emulator-5554 build/GymTime-v1.2.0-local.apk
+python tests/android-smoke.py --serial emulator-5554 build/GymTime-v1.2.1-local.apk
 ```
 
 The smoke test covers picker search, outlet persistence, Entry only launch
@@ -163,5 +168,5 @@ Public references:
 ## License
 
 GymTime’s source code is available under the [MIT License](../LICENSE). The
-launcher artwork in `res/`, which incorporates the Ark Grit mark, is excluded
+historical launcher artwork in the v0.3.2 tree at `res/`, which incorporates the Ark Grit mark, is excluded
 from that license.

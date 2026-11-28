@@ -19,10 +19,10 @@ The demonstration uses Android emulator screenshots with an illustrated entry st
 
 The published v0.3.2 APK offers one-tap booking at Bishan, Choa Chu Kang, Geylang West, Hougang 423, Jurong West 722 and 724, Keat Hong, and Serangoon North 533 and 534.
 
-The v1.2.0 source adds one-tap booking for the full list below, a searchable picker, the **Entry only** shortcut, and booking end-time display in Singapore time. The stable download is v0.3.2.
+The upcoming v1.2.1 build opens the searchable 19-outlet picker before sign-in. After choosing a gym, use **Sign in to Ark** if needed and tap **Book now** when ready. It includes an **Entry only** shortcut and shows booking end times in Singapore time. The stable download is still v0.3.2.
 
 <details>
-<summary>All 19 Ark Grit outlets in v1.2.0 source</summary>
+<summary>All 19 Ark Grit outlets in v1.2.1 source</summary>
 
 | Outlet | Booking ID |
 | --- | --- |
@@ -54,6 +54,6 @@ Ark’s web app calls Geylang West “Geylang” and uses the existing Jurong Sp
 
 GymTime uses your Ark session. If you choose to save your login, GymTime encrypts it on the device using Android Keystore and sends login requests directly to Ark over HTTPS. The app has no analytics or separate account server. You can forget the saved password or sign out from **Account**.
 
-GymTime is unofficial and is not affiliated with Ark Grit. The source code is available under the [MIT License](LICENSE). The launcher artwork is excluded from that licence.
+GymTime is unofficial and is not affiliated with Ark Grit. The source code is available under the [MIT License](LICENSE). The historical v0.3.2 launcher artwork is excluded from that licence.
 
 [Privacy and credential storage](docs/guide.md#credential-storage-and-privacy) · [Build from source](docs/guide.md#build-from-source)
