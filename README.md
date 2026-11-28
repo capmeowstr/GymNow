@@ -4,7 +4,9 @@ GymTime is an unofficial Android app for booking the current slot at your Ark Gr
 
 [**Download the stable Android APK (v0.3.2)**](https://github.com/capmeowstr/GymNow/releases/download/v0.3.2/Gym_Now_v0_3_2.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v0.3.2) · [Full guide](docs/guide.md)
 
-## Install and book
+[**GymTime v1.2.1 beta**](https://github.com/capmeowstr/GymNow/releases/tag/v1.2.1) includes the searchable 19-outlet picker. It requires a fresh install when coming from v0.3.2. Uninstalling v0.3.2 clears its saved gym, sign-in session, and saved password from the device.
+
+## Install and book with v0.3.2
 
 1. Download the APK on Android 8.0 or later. If prompted, allow APK installs from the app you used to open the file.
 2. Open the app (labelled **Gym Now** in v0.3.2) and choose **Use website** or opt in to saving your Ark login. Tap **Gym** and choose your branch before signing in.
@@ -19,10 +21,10 @@ The demonstration uses Android emulator screenshots with an illustrated entry st
 
 The published v0.3.2 APK offers one-tap booking at Bishan, Choa Chu Kang, Geylang West, Hougang 423, Jurong West 722 and 724, Keat Hong, and Serangoon North 533 and 534.
 
-The upcoming v1.2.1 build opens the searchable 19-outlet picker before sign-in. After choosing a gym, use **Sign in to Ark** if needed and tap **Book now** when ready. It includes an **Entry only** shortcut and shows booking end times in Singapore time. The stable download is still v0.3.2.
+The v1.2.1 beta opens the searchable 19-outlet picker before sign-in. After choosing a gym, use **Sign in to Ark** if needed and tap **Book now** when ready. It includes an **Entry only** shortcut and shows booking end times in Singapore time. The stable download is still v0.3.2.
 
 <details>
-<summary>All 19 Ark Grit outlets in v1.2.1 source</summary>
+<summary>All 19 Ark Grit outlets in v1.2.1 beta</summary>
 
 | Outlet | Booking ID |
 | --- | --- |

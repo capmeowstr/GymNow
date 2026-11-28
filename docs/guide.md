@@ -10,7 +10,11 @@ This APK supports fresh installs and updates from the v0.3.0 release. The
 v0.3.1 APK used a different signing key, so Android will block an in-place
 update from that version.
 
-## First launch
+## Install the v1.2.1 beta
+
+[Get the APK and checksum](https://github.com/capmeowstr/GymNow/releases/tag/v1.2.1). The beta uses a different signing key from v0.3.2. If you have v0.3.2 installed, uninstall it first and set up your gym and sign-in again after installing the beta. Uninstalling clears GymTime's local data.
+
+## First launch in v0.3.2
 
 [Open the illustrated quick start](./gym-now-quick-start.png).
 
