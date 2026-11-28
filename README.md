@@ -20,6 +20,12 @@ Already booked? In the **v0.3.4 source build**, open **Account → Add Entry onl
 
 *Illustrated feature preview.*
 
+## Outlet coverage (source only)
+
+The latest source picker lists all **19 Ark Grit outlets** shown on Ark's official website. Nine have verified booking IDs and retain one-tap booking. For the other ten, the picker labels them **Ark portal** and opens the official Ark website for manual selection and booking rather than guessing an outlet ID.
+
+**The linked signed v0.3.2 APK has not been rebuilt** and still contains the older nine-outlet picker. This source change is not yet an installable update. No live booking for the ten newly listed outlets has been verified.
+
 ## One-tap booking
 
 [![Animated walkthrough showing how to choose an Ark Grit branch, tap Book now, and reach the entry step](docs/booking-walkthrough.gif)](docs/booking-walkthrough.gif)
