@@ -8,6 +8,7 @@ import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,18 +17,14 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebStorage;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -35,85 +32,264 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import org.json.JSONArray;
-import org.json.JSONObject;
-import org.json.JSONTokener;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class MainActivity extends Activity {
-    private static final int DARK = Color.rgb(19, 60, 57);
+    private static final int COLOR_DARK = Color.rgb(15, 61, 58);
+    private static final int COLOR_DARK_CHIP = Color.rgb(25, 84, 79);
+    private static final int COLOR_BG = Color.rgb(245, 248, 247);
+    private static final int COLOR_CARD = Color.WHITE;
+    private static final int COLOR_EMERALD = Color.rgb(16, 152, 102);
+    private static final int COLOR_EMERALD_DONE = Color.rgb(13, 122, 82);
+    private static final int COLOR_EMERALD_SOFT = Color.rgb(230, 247, 240);
+    private static final int COLOR_TEXT = Color.rgb(22, 36, 35);
+    private static final int COLOR_MUTED = Color.rgb(92, 110, 108);
+    private static final int COLOR_ERR_TEXT = Color.rgb(165, 34, 34);
+    private static final int COLOR_BORDER = Color.rgb(218, 228, 226);
+
     private static final String ACTION_ENTRY_ONLY = "dev.gymnow.ark.ENTRY_ONLY";
-    private static final String STATE_ENTRY_ONLY = "entryOnly";
+    private static final String PREF_INSTANT_BOOK = "instantBookOnOpen";
+    private static final String PREF_OUTLET = "outlet";
+    private static final String PREF_ACCOUNT_ID = "accountIdentity";
+    private static final String PREF_PASS_ID = "passId";
+    private static final String PREF_PASS_OUTLET = "passOutlet";
+    private static final String PREF_PASS_ACCOUNT = "passAccount";
+    private static final String PREF_CACHED_BOOKING = "cachedBookingJson";
+    private static final String PREF_CACHED_DOORS = "cachedDoorsJson";
+    private static final String PREF_PENDING_LOCKS = "pendingBookingLocks";
+
     private final Map<String, String> outlets = new LinkedHashMap<>();
-    private WebView web;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gymtime-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService bgRefreshPool = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gymtime-bg");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicInteger runSeq = new AtomicInteger(0);
+
     private SharedPreferences prefs;
     private CredentialVault vault;
-    private TextView status;
-    private TextView subtitle;
-    private TextView bookingEnd;
-    private Button go, gymButton, accountButton, entryButton, signInButton, arkButton;
-    private ProgressBar progress;
-    private AlertDialog gymDialog;
-    private boolean busy, wantRun, pageReady, destroyed, selectingDoor, doorCheckInFlight;
-    private boolean entryOnly, launchPending, clearOutletHistory, websiteSignIn, signOutPending;
-    private boolean signingIn, loginStarted, automaticLoginTried, manualLogin, loginDialogVisible;
-    private String runToken = "", lastEntry = "", script, entryScript, loginScript;
-    private String loginToken = "", loginIdentifier = "", loginPassword = "", expectedIdentity = "";
-    private long runStarted, entryStarted, pageGeneration, loginStartedAt, bookingEndsAt;
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    private ArkApiClient api;
+    private FastBookingOrchestrator orchestrator;
 
-    @Override public void onCreate(Bundle saved) {
+    private TextView gymPill, speedPill, headerMeta;
+    private ProgressBar topProgress;
+
+    private LinearLayout loadingPanel, readyPanel, loginPanel, errorPanel;
+    private TextView loadingTitle, loadingDetail;
+    private TextView readyBadge, readyEndText, readyRemaining, unlockFeedback;
+    private Button unlockButton, openEntryWebButton;
+    private LinearLayout doorChipsRow;
+
+    private TextView loginMessage, loginError;
+    private EditText loginEmail, loginPassword;
+    private Button loginSubmitButton;
+
+    private TextView errorTitle, errorDetail;
+    private Button retryButton, errorWebButton;
+
+    private Button navRefresh, navGym, navAccount, navWeb;
+    private AlertDialog gymDialog;
+
+    private volatile boolean cookiesLoaded;
+    private boolean destroyed, busy, unlocking, entryOnly;
+    private boolean pendingIntentHandled;
+    private ArkApiClient.BookingInfo activeBooking;
+    private long activeBookingEndsAt;
+    private List<ArkApiClient.DoorInfo> activeDoors = Collections.emptyList();
+    private ArkApiClient.DoorInfo selectedDoor;
+
+    private final class PrefsPendingLockStore implements FastBookingOrchestrator.PendingLockStore {
+        @Override
+        public synchronized boolean tryAcquire(String key, long nowMs, long ttlMs) {
+            Map<String, Object> map = readMap();
+            Object prevObj = map.get(key);
+            if (prevObj instanceof Number && nowMs - ((Number) prevObj).longValue() <= ttlMs) {
+                return false;
+            }
+            map.put(key, nowMs);
+            pruneAndWrite(map, nowMs, ttlMs);
+            return true;
+        }
+
+        @Override
+        public synchronized void release(String key) {
+            Map<String, Object> map = readMap();
+            if (map.remove(key) != null) {
+                prefs.edit().putString(PREF_PENDING_LOCKS, MiniJson.stringify(map)).apply();
+            }
+        }
+
+        @Override
+        public synchronized void clearAll() {
+            prefs.edit().remove(PREF_PENDING_LOCKS).apply();
+        }
+
+        private Map<String, Object> readMap() {
+            String raw = prefs.getString(PREF_PENDING_LOCKS, null);
+            if (raw == null || raw.isEmpty()) return new LinkedHashMap<>();
+            try {
+                return new LinkedHashMap<>(MiniJson.parseObject(raw));
+            } catch (Exception ignored) {
+                return new LinkedHashMap<>();
+            }
+        }
+
+        private void pruneAndWrite(Map<String, Object> map, long nowMs, long ttlMs) {
+            Map<String, Object> clean = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : map.entrySet()) {
+                if (e.getValue() instanceof Number && nowMs - ((Number) e.getValue()).longValue() <= ttlMs) {
+                    clean.put(e.getKey(), e.getValue());
+                }
+            }
+            prefs.edit().putString(PREF_PENDING_LOCKS, MiniJson.stringify(clean)).apply();
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        final long launchStartNano = System.nanoTime();
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         prefs = getSharedPreferences("gym_now", MODE_PRIVATE);
         vault = new CredentialVault(this);
-        entryOnly = saved != null && saved.getBoolean(STATE_ENTRY_ONLY);
-        // Keep the upgraded entry flow in the WebView, where its door can be selected.
-        if (!prefs.getBoolean("mainDoorUpdate", false)) {
-            prefs.edit().putBoolean("chrome", false).putBoolean("mainDoorUpdate", true).apply();
-        }
+        api = new ArkApiClient(new ArkApiClient.LiveHttpsTransport());
+        api.setCookiePersister(cookies -> vault.saveCookies(cookies));
+        orchestrator = new FastBookingOrchestrator(api, System::currentTimeMillis, new PrefsPendingLockStore());
+
         try {
             loadOutlets();
-            script = asset("booking-engine.js") + "\n" + asset("runner.js");
-            entryScript = asset("entry-selector.js");
-            loginScript = asset("login.js");
-        }
-        catch (Exception error) {
-            new AlertDialog.Builder(this).setMessage("App files could not be loaded. Reinstall GymTime.")
-                .setPositiveButton("Close", (dialog, which) -> finish()).setCancelable(false).show();
+        } catch (Exception error) {
+            new AlertDialog.Builder(this)
+                .setMessage("App files could not be loaded. Reinstall GymTime.")
+                .setPositiveButton("Close", (d, w) -> finish())
+                .setCancelable(false).show();
             return;
         }
+
         buildScreen();
-        configureWebView();
-        // A restored task may still carry the original launcher intent. Wait for a
-        // fresh intent or a button press before running a flow in that task.
-        launchPending = saved == null;
-        setBusy(false);
-        showReady();
-        handler.postDelayed(poll, 1000);
+        restoreCachedActiveBooking();
+        handler.postDelayed(ticker, 15_000L);
+
+        // Kick off off-main-thread cookie decryption immediately so zero Keystore I/O blocks UI startup.
+        final boolean requestedEntry = ACTION_ENTRY_ONLY.equals(getIntent().getAction());
+        final boolean coldLaunch = saved == null;
+        pendingIntentHandled = true;
+
+        if (outlet().isEmpty()) {
+            worker.execute(this::ensureCookiesLoadedOnWorker);
+            updateHeader();
+            showErrorState("Choose your Ark Grit gym", "Tap Choose Gym below to pick your outlet.");
+            selectGym();
+            return;
+        }
+
+        if (requestedEntry) {
+            startFlow(true, true, launchStartNano);
+        } else if (hasActiveLocalBooking()) {
+            speedPill.setText("⚡ Instant");
+            speedPill.setVisibility(View.VISIBLE);
+            renderReadyState(true);
+            revalidateCachedBookingInBackground();
+        } else if (coldLaunch && isInstantBookEnabled() && vault.hasLogin()) {
+            startFlow(false, false, launchStartNano);
+        } else {
+            // Check asynchronously if we already have an encrypted session cookie even without saved password
+            worker.execute(() -> {
+                ensureCookiesLoadedOnWorker();
+                boolean hasSession = api.hasSessionCookie();
+                runOnUiThread(() -> {
+                    if (destroyed || busy || activeBooking != null) return;
+                    if (coldLaunch && isInstantBookEnabled() && hasSession) {
+                        startFlow(false, false, launchStartNano);
+                    } else if (!vault.hasLogin() && !hasSession) {
+                        showLoginState("Sign in once to enable sub-second instant booking for " + gymName() + ".");
+                    } else {
+                        showErrorState("Ready for " + gymName(), "Tap Book Now to reserve the current slot.");
+                        retryButton.setText("Book Now for " + gymName());
+                    }
+                });
+            });
+        }
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private void ensureCookiesLoadedOnWorker() {
+        if (cookiesLoaded) return;
+        synchronized (this) {
+            if (cookiesLoaded) return;
+            api.loadCookies(vault.readCookies());
+            cookiesLoaded = true;
+        }
+    }
 
-    private Button button(String label) {
+    private boolean isInstantBookEnabled() {
+        return prefs.getBoolean(PREF_INSTANT_BOOK, true);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable pillBg(int fillColor, int radiusDp, int strokeColor, int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
+        return d;
+    }
+
+    private Button styledButton(String text, int bgColor, int textColor, int heightDp, int textSp) {
         Button b = new Button(this);
-        b.setText(label); b.setTextSize(12); b.setAllCaps(false); b.setMinWidth(0); b.setMinimumWidth(0);
-        b.setPadding(dp(4), 0, dp(4), 0);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(textColor);
+        b.setTextSize(textSp);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setBackground(pillBg(bgColor, 14, 0, 0));
+        b.setMinHeight(dp(heightDp));
+        b.setMinimumHeight(dp(heightDp));
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        return b;
+    }
+
+    private Button navButton(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTextColor(COLOR_TEXT);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setBackground(pillBg(Color.WHITE, 12, COLOR_BORDER, 1));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(6), dp(8), dp(6), dp(8));
         return b;
     }
 
     private void buildScreen() {
-        getWindow().setStatusBarColor(DARK);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE); root.setFitsSystemWindows(true);
+        getWindow().setStatusBarColor(COLOR_DARK);
+        getWindow().setNavigationBarColor(COLOR_BG);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(COLOR_BG);
+        root.setFitsSystemWindows(true);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -122,368 +298,815 @@ public final class MainActivity extends Activity {
                 return insets;
             });
         }
-        LinearLayout top = new LinearLayout(this); top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(dp(16), dp(12), dp(16), dp(10)); top.setBackgroundColor(DARK);
-        TextView title = new TextView(this); title.setText("GymTime"); title.setTextSize(23);
-        title.setTextColor(Color.WHITE); title.setTypeface(null, 1); top.addView(title);
-        subtitle = new TextView(this); subtitle.setTextSize(12); subtitle.setTextColor(Color.rgb(200, 227, 217)); top.addView(subtitle);
-        bookingEnd = new TextView(this);
-        bookingEnd.setTextSize(13);
-        bookingEnd.setTextColor(Color.rgb(200, 227, 217));
-        bookingEnd.setTypeface(null, Typeface.BOLD);
-        bookingEnd.setPadding(0, dp(6), 0, 0);
-        bookingEnd.setVisibility(View.GONE);
-        top.addView(bookingEnd);
-        status = new TextView(this); status.setTextSize(14); status.setTextColor(Color.WHITE);
-        status.setPadding(0, dp(8), 0, 0); top.addView(status); root.addView(top);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true); root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-        LinearLayout controls = new LinearLayout(this); controls.setPadding(dp(4), 0, dp(4), 0);
-        go = button("Book now"); gymButton = button("Gym"); accountButton = button("Account"); entryButton = button("Chrome");
-        for (Button b : new Button[]{go, gymButton, accountButton, entryButton}) controls.addView(b, new LinearLayout.LayoutParams(0, dp(49), 1));
-        root.addView(controls);
-        LinearLayout arkControls = new LinearLayout(this);
-        arkControls.setPadding(dp(4), 0, dp(4), 0);
-        signInButton = button("Sign in to Ark");
-        arkButton = button("Open Ark website");
-        for (Button b : new Button[]{signInButton, arkButton}) {
-            arkControls.addView(b, new LinearLayout.LayoutParams(0, dp(48), 1));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(COLOR_DARK);
+        header.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView brand = new TextView(this);
+        brand.setText("GymTime");
+        brand.setTextColor(Color.WHITE);
+        brand.setTextSize(22);
+        brand.setTypeface(null, Typeface.BOLD);
+        titleRow.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+
+        speedPill = new TextView(this);
+        speedPill.setTextSize(11);
+        speedPill.setTextColor(Color.rgb(176, 236, 212));
+        speedPill.setTypeface(null, Typeface.BOLD);
+        speedPill.setBackground(pillBg(COLOR_DARK_CHIP, 12, 0, 0));
+        speedPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        speedPill.setVisibility(View.GONE);
+        titleRow.addView(speedPill);
+        header.addView(titleRow);
+
+        LinearLayout outletRow = new LinearLayout(this);
+        outletRow.setOrientation(LinearLayout.HORIZONTAL);
+        outletRow.setGravity(Gravity.CENTER_VERTICAL);
+        outletRow.setPadding(0, dp(10), 0, 0);
+
+        gymPill = new TextView(this);
+        gymPill.setTextSize(14);
+        gymPill.setTextColor(Color.WHITE);
+        gymPill.setTypeface(null, Typeface.BOLD);
+        gymPill.setBackground(pillBg(COLOR_DARK_CHIP, 18, 0, 0));
+        gymPill.setPadding(dp(14), dp(6), dp(14), dp(6));
+        gymPill.setOnClickListener(v -> selectGym());
+        outletRow.addView(gymPill);
+
+        headerMeta = new TextView(this);
+        headerMeta.setTextSize(12);
+        headerMeta.setTextColor(Color.rgb(190, 220, 214));
+        headerMeta.setPadding(dp(10), 0, 0, 0);
+        outletRow.addView(headerMeta);
+        header.addView(outletRow);
+
+        root.addView(header);
+
+        topProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        topProgress.setIndeterminate(true);
+        topProgress.setVisibility(View.GONE);
+        root.addView(topProgress, new LinearLayout.LayoutParams(-1, dp(4)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(18), dp(16), dp(16));
+        scroll.addView(body, new LinearLayout.LayoutParams(-1, -2));
+
+        // 1. Loading Panel
+        loadingPanel = createCard();
+        loadingPanel.setGravity(Gravity.CENTER_HORIZONTAL);
+        ProgressBar spinner = new ProgressBar(this);
+        loadingPanel.addView(spinner, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        loadingTitle = new TextView(this);
+        loadingTitle.setTextSize(19);
+        loadingTitle.setTypeface(null, Typeface.BOLD);
+        loadingTitle.setTextColor(COLOR_TEXT);
+        loadingTitle.setGravity(Gravity.CENTER);
+        loadingTitle.setPadding(0, dp(14), 0, dp(4));
+        loadingPanel.addView(loadingTitle);
+        loadingDetail = new TextView(this);
+        loadingDetail.setTextSize(13);
+        loadingDetail.setTextColor(COLOR_MUTED);
+        loadingDetail.setGravity(Gravity.CENTER);
+        loadingPanel.addView(loadingDetail);
+        body.addView(loadingPanel);
+
+        // 2. Ready / Unlock Panel
+        readyPanel = createCard();
+        readyBadge = new TextView(this);
+        readyBadge.setTextSize(12);
+        readyBadge.setTypeface(null, Typeface.BOLD);
+        readyBadge.setTextColor(COLOR_EMERALD_DONE);
+        readyBadge.setBackground(pillBg(COLOR_EMERALD_SOFT, 14, 0, 0));
+        readyBadge.setPadding(dp(12), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(-2, -2);
+        badgeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        readyPanel.addView(readyBadge, badgeLp);
+
+        readyEndText = new TextView(this);
+        readyEndText.setTextSize(22);
+        readyEndText.setTypeface(null, Typeface.BOLD);
+        readyEndText.setTextColor(COLOR_TEXT);
+        readyEndText.setGravity(Gravity.CENTER);
+        readyEndText.setPadding(0, dp(12), 0, dp(2));
+        readyPanel.addView(readyEndText);
+
+        readyRemaining = new TextView(this);
+        readyRemaining.setTextSize(14);
+        readyRemaining.setTextColor(COLOR_MUTED);
+        readyRemaining.setGravity(Gravity.CENTER);
+        readyRemaining.setPadding(0, 0, 0, dp(20));
+        readyPanel.addView(readyRemaining);
+
+        unlockButton = styledButton("UNLOCK MAIN DOOR", COLOR_EMERALD, Color.WHITE, 78, 19);
+        unlockButton.setOnClickListener(v -> triggerUnlock());
+        readyPanel.addView(unlockButton, new LinearLayout.LayoutParams(-1, dp(78)));
+
+        unlockFeedback = new TextView(this);
+        unlockFeedback.setTextSize(14);
+        unlockFeedback.setTypeface(null, Typeface.BOLD);
+        unlockFeedback.setGravity(Gravity.CENTER);
+        unlockFeedback.setPadding(0, dp(12), 0, 0);
+        unlockFeedback.setVisibility(View.GONE);
+        readyPanel.addView(unlockFeedback);
+
+        doorChipsRow = new LinearLayout(this);
+        doorChipsRow.setOrientation(LinearLayout.VERTICAL);
+        doorChipsRow.setPadding(0, dp(14), 0, 0);
+        readyPanel.addView(doorChipsRow);
+
+        openEntryWebButton = styledButton("Open Ark Entry Page", Color.rgb(236, 242, 240), COLOR_TEXT, 46, 13);
+        openEntryWebButton.setOnClickListener(v -> openEntryInBrowser());
+        LinearLayout.LayoutParams entryWebLp = new LinearLayout.LayoutParams(-1, dp(46));
+        entryWebLp.topMargin = dp(12);
+        readyPanel.addView(openEntryWebButton, entryWebLp);
+        body.addView(readyPanel);
+
+        // 3. Inline Sign-In Panel
+        loginPanel = createCard();
+        TextView loginHead = new TextView(this);
+        loginHead.setText("Sign in to Ark");
+        loginHead.setTextSize(20);
+        loginHead.setTypeface(null, Typeface.BOLD);
+        loginHead.setTextColor(COLOR_TEXT);
+        loginPanel.addView(loginHead);
+
+        loginMessage = new TextView(this);
+        loginMessage.setTextSize(13);
+        loginMessage.setTextColor(COLOR_MUTED);
+        loginMessage.setPadding(0, dp(6), 0, dp(14));
+        loginPanel.addView(loginMessage);
+
+        loginEmail = new EditText(this);
+        loginEmail.setHint("Ark email address");
+        loginEmail.setSingleLine(true);
+        loginEmail.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        loginEmail.setBackground(pillBg(COLOR_BG, 12, COLOR_BORDER, 1));
+        loginEmail.setPadding(dp(14), dp(12), dp(14), dp(12));
+        loginEmail.setSaveEnabled(false);
+        loginPanel.addView(loginEmail, new LinearLayout.LayoutParams(-1, -2));
+
+        loginPassword = new EditText(this);
+        loginPassword.setHint("Ark password");
+        loginPassword.setSingleLine(true);
+        loginPassword.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        loginPassword.setBackground(pillBg(COLOR_BG, 12, COLOR_BORDER, 1));
+        loginPassword.setPadding(dp(14), dp(12), dp(14), dp(12));
+        loginPassword.setSaveEnabled(false);
+        LinearLayout.LayoutParams pwLp = new LinearLayout.LayoutParams(-1, -2);
+        pwLp.topMargin = dp(10);
+        loginPanel.addView(loginPassword, pwLp);
+
+        CheckBox showPw = new CheckBox(this);
+        showPw.setText("Show password");
+        showPw.setTextSize(13);
+        showPw.setTextColor(COLOR_MUTED);
+        showPw.setOnCheckedChangeListener((btn, checked) -> {
+            int pos = loginPassword.getSelectionEnd();
+            loginPassword.setInputType(InputType.TYPE_CLASS_TEXT | (checked
+                ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            if (pos >= 0) loginPassword.setSelection(pos);
+        });
+        LinearLayout.LayoutParams showLp = new LinearLayout.LayoutParams(-2, -2);
+        showLp.topMargin = dp(6);
+        loginPanel.addView(showPw, showLp);
+
+        loginError = new TextView(this);
+        loginError.setTextColor(COLOR_ERR_TEXT);
+        loginError.setTextSize(13);
+        loginError.setPadding(0, dp(6), 0, dp(6));
+        loginError.setVisibility(View.GONE);
+        loginPanel.addView(loginError);
+
+        loginSubmitButton = styledButton("Sign In & Instant Book", COLOR_DARK, Color.WHITE, 54, 15);
+        loginSubmitButton.setOnClickListener(v -> submitInlineLogin());
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, dp(54));
+        subLp.topMargin = dp(10);
+        loginPanel.addView(loginSubmitButton, subLp);
+
+        TextView privacyNote = new TextView(this);
+        privacyNote.setText("Sent directly to api.arkkies.com over HTTPS and encrypted on this phone using Android Keystore.");
+        privacyNote.setTextSize(11);
+        privacyNote.setTextColor(COLOR_MUTED);
+        privacyNote.setPadding(0, dp(10), 0, 0);
+        loginPanel.addView(privacyNote);
+        body.addView(loginPanel);
+
+        // 4. Error / Empty Panel
+        errorPanel = createCard();
+        errorPanel.setBackground(pillBg(COLOR_CARD, 18, COLOR_BORDER, 1));
+        errorTitle = new TextView(this);
+        errorTitle.setTextSize(18);
+        errorTitle.setTypeface(null, Typeface.BOLD);
+        errorTitle.setTextColor(COLOR_TEXT);
+        errorPanel.addView(errorTitle);
+
+        errorDetail = new TextView(this);
+        errorDetail.setTextSize(14);
+        errorDetail.setTextColor(COLOR_MUTED);
+        errorDetail.setPadding(0, dp(8), 0, dp(18));
+        errorPanel.addView(errorDetail);
+
+        retryButton = styledButton("Book Now / Retry", COLOR_EMERALD, Color.WHITE, 56, 16);
+        retryButton.setOnClickListener(v -> {
+            if (outlet().isEmpty()) selectGym();
+            else startFlow(false, true, System.nanoTime());
+        });
+        errorPanel.addView(retryButton, new LinearLayout.LayoutParams(-1, dp(56)));
+
+        errorWebButton = styledButton("Open Ark Website", Color.rgb(236, 242, 240), COLOR_TEXT, 48, 14);
+        errorWebButton.setOnClickListener(v -> openArkWebsite());
+        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(-1, dp(48));
+        webLp.topMargin = dp(10);
+        errorPanel.addView(errorWebButton, webLp);
+        body.addView(errorPanel);
+
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // Bottom 4-button Navigation Bar
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setPadding(dp(12), dp(8), dp(12), dp(12));
+        nav.setBackgroundColor(COLOR_BG);
+
+        navRefresh = navButton("Book Now");
+        navGym = navButton("Gym");
+        navAccount = navButton("Account");
+        navWeb = navButton("Ark Web");
+
+        Button[] navButtons = new Button[]{navRefresh, navGym, navAccount, navWeb};
+        for (int i = 0; i < navButtons.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1);
+            if (i > 0) lp.leftMargin = dp(6);
+            nav.addView(navButtons[i], lp);
         }
-        root.addView(arkControls);
-        web = new WebView(this);
-        root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        navRefresh.setOnClickListener(v -> {
+            if (outlet().isEmpty()) selectGym();
+            else startFlow(false, true, System.nanoTime());
+        });
+        navGym.setOnClickListener(v -> selectGym());
+        navAccount.setOnClickListener(v -> showAccountMenu());
+        navWeb.setOnClickListener(v -> openArkWebsite());
+
+        root.addView(nav);
         setContentView(root);
-        go.setOnClickListener(v -> begin(false)); gymButton.setOnClickListener(v -> selectGym());
-        accountButton.setOnClickListener(v -> accountMenu()); entryButton.setOnClickListener(v -> { if (!lastEntry.isEmpty()) openChrome(); });
-        signInButton.setOnClickListener(v -> openWebsiteSignIn());
-        arkButton.setOnClickListener(v -> openArkWebsite());
-        entryButton.setEnabled(false); updateSubtitle();
+        updateHeader();
+        showOnly(loadingPanel);
     }
 
-    private void configureWebView() {
-        WebView.setWebContentsDebuggingEnabled(false);
-        WebSettings settings = web.getSettings();
-        settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setSafeBrowsingEnabled(true); settings.setSupportMultipleWindows(false);
-        settings.setSaveFormData(false);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (!request.isForMainFrame()) return false;
-                Uri uri = request.getUrl();
-                if ("gymnow".equals(uri.getScheme())) {
-                    if (AppPolicy.officialPage(view.getUrl())) {
-                        if ("login".equals(uri.getHost())) loginResult(uri);
-                        else event(uri);
-                    }
-                    return true;
-                }
-                if (AppPolicy.officialNavigation(uri.toString())) return false;
-                if (request.hasGesture() && "https".equals(uri.getScheme())) {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
-                }
-                return true;
-            }
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
-                pageReady = false; pageGeneration++; doorCheckInFlight = false;
-            }
-            @Override public void onPageFinished(WebView view, String url) {
-                if (clearOutletHistory && url != null && url.equals(view.getUrl()) &&
-                        (url.equals("about:blank") || url.equals(AppPolicy.bookingStartUrl(outlet())) || isLoginPage(url))) {
-                    clearOutletHistory = false;
-                    view.clearHistory();
-                }
-                if (!url.equals(view.getUrl())) return;
-                pageReady = true;
-                CookieManager.getInstance().flush();
-                maybeLogin(); maybeRun(); maybeSelectDoor();
-                updateWebsiteSignIn(url);
-            }
-            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
-                updateWebsiteSignIn(url);
-            }
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
-                    boolean wasWebsiteSignIn = websiteSignIn;
-                    websiteSignIn = false;
-                    resetLogin(); wantRun = false; selectingDoor = false; runToken = ""; setBusy(false);
-                    String retry = wasWebsiteSignIn ? "tap Sign in to Ark" : retryAction();
-                    status.setText("The Ark page could not load. Check your connection, then " + retry + ".");
-                }
-            }
-        });
+    private LinearLayout createCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(pillBg(COLOR_CARD, 20, COLOR_BORDER, 1));
+        card.setPadding(dp(20), dp(22), dp(20), dp(22));
+        card.setVisibility(View.GONE);
+        return card;
+    }
+
+    private void showOnly(View target) {
+        loadingPanel.setVisibility(target == loadingPanel ? View.VISIBLE : View.GONE);
+        readyPanel.setVisibility(target == readyPanel ? View.VISIBLE : View.GONE);
+        loginPanel.setVisibility(target == loginPanel ? View.VISIBLE : View.GONE);
+        errorPanel.setVisibility(target == errorPanel ? View.VISIBLE : View.GONE);
     }
 
     private void loadOutlets() throws Exception {
-        JSONArray directory = new JSONArray(asset("outlets.json"));
-        for (int i = 0; i < directory.length(); i++) {
-            JSONObject outlet = directory.getJSONObject(i);
-            String id = outlet.getString("id"), name = outlet.getString("name");
-            if (!AppPolicy.validOutlet(id) || name.isEmpty() || outlets.containsKey(id)) {
+        String raw = asset("outlets.json");
+        List<Object> directory = MiniJson.parseArray(raw);
+        for (Object item : directory) {
+            Map<String, Object> obj = MiniJson.asObject(item);
+            if (obj == null) throw new IllegalStateException("Invalid gym directory");
+            String id = MiniJson.asString(obj.get("id"));
+            String name = MiniJson.asString(obj.get("name"));
+            if (!AppPolicy.validOutlet(id) || name == null || name.isEmpty() || outlets.containsKey(id)) {
                 throw new IllegalStateException("Invalid gym directory");
             }
             outlets.put(id, name);
         }
         if (outlets.isEmpty()) throw new IllegalStateException("Empty gym directory");
     }
+
     private String outlet() {
-        String selected = prefs.getString("outlet", "");
+        String selected = prefs.getString(PREF_OUTLET, "");
         return outlets.containsKey(selected) ? selected : "";
     }
+
     private String gymName() {
-        return outlets.getOrDefault(outlet(), "Choose gym");
+        String id = outlet();
+        return outlets.containsKey(id) ? outlets.get(id) : "Choose gym";
     }
-    private void updateSubtitle() {
-        subtitle.setText(gymName() + (entryOnly ? " · Entry only · arkkies.com" : " · Official sign-in: arkkies.com · Unofficial helper"));
+
+    private String accountIdentity() {
+        return prefs.getString(PREF_ACCOUNT_ID, "");
     }
-    private String retryAction() { return entryOnly ? "use Account → Check entry only" : "tap Book now"; }
-    private void showReady() {
-        status.setText(outlet().isEmpty() ? "Choose your gym to continue." :
-            "Tap Book now for " + gymName() + ". Sign in to Ark if needed.");
+
+    private String cachedPassIdForCurrentOutlet() {
+        if (!outlet().equals(prefs.getString(PREF_PASS_OUTLET, ""))) return "";
+        if (!accountIdentity().equals(prefs.getString(PREF_PASS_ACCOUNT, ""))) return "";
+        return prefs.getString(PREF_PASS_ID, "");
     }
-    private void setBusy(boolean value) {
-        busy = value;
-        boolean ready = !value && !wantRun && !signingIn && !signOutPending;
-        boolean selected = !outlet().isEmpty();
-        go.setEnabled(ready && selected);
-        gymButton.setEnabled(ready);
-        gymButton.setText(selected ? "Gym" : "Choose gym");
-        accountButton.setEnabled(ready && selected);
-        signInButton.setEnabled(ready && selected);
-        arkButton.setEnabled(ready && selected);
-        progress.setVisibility(!ready || selectingDoor ? View.VISIBLE : View.GONE);
+
+    private void updateHeader() {
+        String name = gymName();
+        gymPill.setText(name + " ▾");
+        headerMeta.setText(entryOnly ? "Entry only" : (isInstantBookEnabled() ? "Instant book ON" : "Manual book"));
+        boolean hasOutlet = !outlet().isEmpty();
+        boolean interactive = !busy && !unlocking;
+        gymPill.setEnabled(interactive);
+        navRefresh.setEnabled(interactive && hasOutlet);
+        navGym.setEnabled(interactive);
+        navAccount.setEnabled(interactive && hasOutlet);
+        navWeb.setEnabled(hasOutlet);
+        topProgress.setVisibility(busy || unlocking ? View.VISIBLE : View.GONE);
     }
-    private void openWebsiteSignIn() {
-        if (outlet().isEmpty() || busy || wantRun || signingIn || signOutPending) return;
-        websiteSignIn = true;
-        selectingDoor = false;
-        clearEntry(); setBusy(false);
-        status.setText("Sign in on Ark’s website below. When you’re ready, " + retryAction() + ".");
-        pageReady = false;
-        web.loadUrl("https://arkkies.com/login");
+
+    private boolean hasActiveLocalBooking() {
+        return activeBooking != null
+            && outlet().equals(activeBooking.outletId)
+            && activeBookingEndsAt > System.currentTimeMillis() + 15_000L
+            && !activeDoors.isEmpty();
     }
-    private void updateWebsiteSignIn(String url) {
-        if (!websiteSignIn || !AppPolicy.officialPage(url)) return;
-        String path = Uri.parse(url).getPath();
-        if (path != null && (path.equals("/portal") || path.startsWith("/portal/"))) {
-            websiteSignIn = false;
-            status.setText("Ark portal opened for " + gymName() + ". To continue, " + retryAction() + ".");
-        }
-    }
-    private void openArkWebsite() {
-        String url = AppPolicy.bookingStartUrl(outlet());
-        if (url == null) return;
-        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
-        catch (Exception ignored) { showError("Open arkkies.com in your browser to check your booking."); }
-    }
-    private void begin(boolean entryOnly) {
-        if (busy || wantRun || signingIn || signOutPending || loginDialogVisible || gymDialog != null || destroyed) return;
-        this.entryOnly = entryOnly;
-        updateSubtitle();
-        automaticLoginTried = false;
-        resumeFlow();
-    }
-    private void resumeFlow() {
-        String url = AppPolicy.bookingStartUrl(outlet());
-        if (url == null) {
-            wantRun = false;
-            setBusy(false);
-            status.setText(entryOnly ? "Choose your gym to check for a booking." : "Choose your gym before booking.");
-            selectGym();
+
+    private void startFlow(boolean isEntryOnly, boolean forceNetwork, long startNano) {
+        if (destroyed || outlet().isEmpty() || unlocking) return;
+        this.entryOnly = isEntryOnly;
+        if (!forceNetwork && hasActiveLocalBooking()) {
+            speedPill.setText("⚡ Instant");
+            speedPill.setVisibility(View.VISIBLE);
+            renderReadyState(true);
+            revalidateCachedBookingInBackground();
             return;
         }
-        websiteSignIn = false;
-        selectingDoor = false; entryStarted = 0;
-        clearEntry(); wantRun = true; pageReady = false;
-        runStarted = System.currentTimeMillis();
-        runToken = UUID.randomUUID().toString();
-        status.setText("Opening Ark for " + gymName() + "…"); setBusy(false);
-        web.loadUrl(url);
-    }
-    private final Runnable poll = new Runnable() {
-        @Override public void run() {
-            if (destroyed) return;
-            maybeLogin(); maybeRun(); maybeSelectDoor();
-            if (bookingEndsAt != 0 && System.currentTimeMillis() >= bookingEndsAt) {
-                hideBookingEnd();
+        final int seq = runSeq.incrementAndGet();
+        busy = true;
+        updateHeader();
+        showLoadingState(isEntryOnly ? "Checking booking…" : "Booking " + gymName() + "…", "Connecting to Ark…");
+
+        final String currentOutlet = outlet();
+        final String currentGymName = gymName();
+        final String preferredPass = cachedPassIdForCurrentOutlet();
+        final String currentAccount = accountIdentity();
+        final ArkApiClient.DoorInfo cachedMainDoor = readCachedMainDoor(currentAccount, currentOutlet);
+
+        worker.execute(() -> {
+            ensureCookiesLoadedOnWorker();
+            if (!vault.hasLogin() && !api.hasSessionCookie()) {
+                runOnUiThread(() -> {
+                    if (destroyed || seq != runSeq.get()) return;
+                    busy = false;
+                    showLoginState("Sign in once to enable sub-second instant booking for " + currentGymName + ".");
+                });
+                return;
             }
-            if (signingIn && System.currentTimeMillis() - loginStartedAt > 55000) {
-                resetLogin(); wantRun = false; setBusy(false);
-                status.setText("Sign-in timed out. Check your connection, then " + retryAction() + ".");
-            }
-            // Interrupting a booking can leave an unknown result; never automatically retry it.
-            if ((busy || wantRun) && System.currentTimeMillis() - runStarted > 180000) {
-                wantRun = false; setBusy(false); runToken = "";
-                web.stopLoading(); pageReady = false;
-                status.setText("This attempt took too long. Check Bookings in Ark before trying again.");
-            }
-            handler.postDelayed(this, 1000);
-        }
-    };
-    private void maybeRun() {
-        if (!wantRun || busy || signingIn || loginDialogVisible || gymDialog != null ||
-                !pageReady || destroyed || !AppPolicy.validOutlet(outlet())) return;
-        String url = web.getUrl();
-        if (!AppPolicy.officialPage(url) || Uri.parse(url).getPath() == null || !Uri.parse(url).getPath().startsWith("/portal")) return;
-        wantRun = false; runStarted = System.currentTimeMillis(); setBusy(true);
-        try {
-            JSONObject config = new JSONObject(); config.put("outlet", outlet()); config.put("gymName", gymName());
-            config.put("passId", prefs.getString("passId", "")); config.put("token", runToken);
-            config.put("entryOnly", entryOnly);
-            if (vault.hasLogin()) {
-                CredentialVault.Login saved = vault.read();
-                if (saved != null) config.put("expectedIdentity", saved.identity);
-            }
-            String call = "(function(){const GYM_NOW_CONFIG=" + config.toString() + ";\n" + script + "\n})();";
-            web.evaluateJavascript(call, null);
-        } catch (Exception error) { setBusy(false); showError("The shortcut could not start. Try again."); }
-    }
-    private void maybeSelectDoor() {
-        if (!selectingDoor || busy || wantRun || !pageReady || destroyed || doorCheckInFlight ||
-                !AppPolicy.verifiedEntry(web.getUrl(), lastEntry)) return;
-        if (entryStarted == 0) entryStarted = System.currentTimeMillis();
-        if (System.currentTimeMillis() - entryStarted > 25000) {
-            finishDoorSelection("Remote Entry is ready. Choose Main Door on the page if it is not selected.");
-            return;
-        }
-        final String token = runToken, expectedEntry = lastEntry;
-        final long generation = pageGeneration;
-        try {
-            JSONObject config = new JSONObject(); config.put("entryUrl", expectedEntry); config.put("token", token);
-            doorCheckInFlight = true;
-            web.evaluateJavascript("(function(){\n" + entryScript + "\nreturn selectArkMainDoor(" + config.toString() + ");})()", result -> {
-                if (destroyed || generation != pageGeneration || !token.equals(runToken)) return;
-                doorCheckInFlight = false;
-                if (!selectingDoor || !AppPolicy.verifiedEntry(web.getUrl(), expectedEntry)) return;
-                try {
-                    Object parsed = new JSONTokener(result).nextValue();
-                    if ("selected".equals(parsed)) finishDoorSelection("Main Door selected. Tap Unlock when you are at the door.");
-                    else if ("ambiguous".equals(parsed) || "unavailable".equals(parsed)) {
-                        finishDoorSelection("Remote Entry is ready. Choose the door on Ark’s page.");
-                    }
-                } catch (Exception ignored) {}
-            });
-        } catch (Exception error) {
-            doorCheckInFlight = false;
-            finishDoorSelection("Remote Entry is ready. Choose Main Door on Ark’s page.");
-        }
-    }
-    private void finishDoorSelection(String message) {
-        selectingDoor = false; setBusy(false); status.setText(message);
-    }
-    private void event(Uri uri) {
-        if (!"event".equals(uri.getHost()) || !busy || !runToken.equals(uri.getQueryParameter("token"))) return;
-        String kind = uri.getQueryParameter("type"), value = uri.getQueryParameter("value");
-        if (value == null) value = "";
-        if ("status".equals(kind)) { status.setText(value.substring(0, Math.min(240, value.length()))); }
-        else if ("auth".equals(kind)) {
-            wantRun = vault.hasLogin() && !automaticLoginTried;
-            setBusy(false);
-            if (wantRun) {
-                pageReady = false;
-                status.setText("Opening Ark sign-in…");
-                web.loadUrl("https://arkkies.com/login");
-            } else openWebsiteSignIn();
-        } else if ("error".equals(kind)) { wantRun = false; setBusy(false); showError(value); }
-        else if ("no-booking".equals(kind) && entryOnly) {
-            setBusy(false);
-            status.setText("No current booking at " + gymName() + ". Tap Book now to reserve a slot.");
-        }
-        else if ("passes".equals(kind)) { choosePass(value); }
-        else if ("done".equals(kind) && AppPolicy.validBookingId(value)) {
-            wantRun = false; selectingDoor = true; entryStarted = 0;
-            lastEntry = AppPolicy.entryUrl(value); entryButton.setEnabled(true); setBusy(false);
-            showBookingEnd(uri.getQueryParameter("ends-at"));
-            status.setText("Opening Remote Entry and selecting Main Door…");
-            web.loadUrl(lastEntry);
-            if (prefs.getBoolean("chrome", false)) openChrome();
-        }
-    }
-    private void choosePass(String json) {
-        try {
-            JSONArray array = new JSONArray(json); if (array.length() < 1 || array.length() > 30) throw new Exception();
-            String[] labels = new String[array.length()];
-            for (int i=0; i<labels.length; i++) labels[i] = array.getJSONObject(i).getString("name");
-            String choiceToken = runToken;
-            new AlertDialog.Builder(this).setTitle("Use subscription for this booking")
-                .setItems(labels, (d, selected) -> {
-                    try {
-                        if (!busy || !choiceToken.equals(runToken)) return;
-                        String id = array.getJSONObject(selected).getString("id");
-                        prefs.edit().putString("passId", id).apply();
-                        JSONObject result = new JSONObject(); result.put("token", runToken); result.put("id", id);
-                        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:" + result.toString() + "}));", null);
-                    } catch (Exception error) { cancelChoice(choiceToken); }
-                }).setNegativeButton("Cancel", (d, w) -> cancelChoice(choiceToken))
-                .setOnCancelListener(d -> cancelChoice(choiceToken)).show();
-        } catch (Exception error) { wantRun = false; setBusy(false); showError("Subscription choices could not be loaded. Use the Ark portal."); }
-    }
-    private void cancelChoice(String token) {
-        if (!busy || !token.equals(runToken)) return;
-        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('gym-now-pass',{detail:{token:" + JSONObject.quote(token) + ",id:null}}));", null);
-    }
-    private void showBookingEnd(String value) {
-        try { bookingEndsAt = value == null ? 0 : Long.parseLong(value); }
-        catch (NumberFormatException ignored) { bookingEndsAt = 0; }
-        String label = AppPolicy.bookingEndLabel(bookingEndsAt, System.currentTimeMillis());
-        bookingEnd.setText(label);
-        bookingEnd.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
-    }
-    private void hideBookingEnd() {
-        bookingEndsAt = 0;
-        bookingEnd.setText("");
-        bookingEnd.setVisibility(View.GONE);
-    }
-    private void clearEntry() {
-        lastEntry = "";
-        entryButton.setEnabled(false);
-        hideBookingEnd();
-    }
-    private void openChrome() {
-        if (lastEntry.isEmpty()) return;
-        try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(lastEntry)); intent.setPackage("com.android.chrome"); startActivity(intent);
-        } catch (Exception error) { status.setText("Chrome is unavailable. Remote Entry remains open below."); }
-    }
-    private void pinEntryShortcut() {
-        new Thread(() -> {
-            try {
-                ShortcutManager manager = getSystemService(ShortcutManager.class);
-                if (manager != null && manager.isRequestPinShortcutSupported()) {
-                    Intent intent = new Intent(this, MainActivity.class).setAction(ACTION_ENTRY_ONLY);
-                    ShortcutInfo shortcut = new ShortcutInfo.Builder(this, "entry-only")
-                        .setShortLabel("Entry only")
-                        .setIcon(Icon.createWithResource(this, R.drawable.ic_entry_shortcut))
-                        .setIntent(intent)
-                        .build();
-                    if (manager.requestPinShortcut(shortcut, null)) return;
-                }
-            } catch (IllegalArgumentException | IllegalStateException ignored) {}
+            FastBookingOrchestrator.RunRequest req = new FastBookingOrchestrator.RunRequest(
+                currentOutlet,
+                currentGymName,
+                preferredPass,
+                currentAccount.isEmpty() ? "session" : currentAccount,
+                isEntryOnly,
+                this::loadCredentialsLazilyOnWorker,
+                cachedMainDoor);
+            FastBookingOrchestrator.Outcome outcome = orchestrator.run(req, msg -> runOnUiThread(() -> {
+                if (!destroyed && seq == runSeq.get()) loadingDetail.setText(msg);
+            }), startNano);
             runOnUiThread(() -> {
-                if (!destroyed) Toast.makeText(this,
-                    "Couldn’t add the shortcut. Use Account → Check entry only.", Toast.LENGTH_LONG).show();
+                if (destroyed || seq != runSeq.get()) return;
+                busy = false;
+                if (outcome.type == FastBookingOrchestrator.Outcome.Type.CANCELLED) {
+                    updateHeader();
+                    return;
+                }
+                handleOutcome(currentOutlet, currentAccount, outcome);
             });
-        }, "gym-now-pin-entry").start();
+        });
     }
+
+    private void handleOutcome(String expectedOutlet, String expectedAccount, FastBookingOrchestrator.Outcome outcome) {
+        if (!expectedOutlet.equals(outlet()) || !expectedAccount.equals(accountIdentity())) {
+            updateHeader();
+            return;
+        }
+        if (outcome.elapsedMs > 0) {
+            speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(outcome.elapsedMs));
+            speedPill.setVisibility(View.VISIBLE);
+        }
+        switch (outcome.type) {
+            case READY:
+                activeBooking = outcome.booking;
+                activeBookingEndsAt = outcome.bookingEndsAt;
+                activeDoors = outcome.doors;
+                selectedDoor = outcome.preferredDoor;
+                if (!outcome.selectedPassId.isEmpty()) {
+                    prefs.edit()
+                        .putString(PREF_PASS_ID, outcome.selectedPassId)
+                        .putString(PREF_PASS_OUTLET, expectedOutlet)
+                        .putString(PREF_PASS_ACCOUNT, expectedAccount)
+                        .apply();
+                }
+                if (!outcome.usedCachedDoor && outcome.preferredDoor != null) {
+                    saveCachedMainDoor(expectedAccount, expectedOutlet, outcome.preferredDoor);
+                }
+                persistCachedActiveBooking();
+                renderReadyState(outcome.reusedBooking);
+                if (outcome.usedCachedDoor && activeBooking != null) {
+                    refreshDoorsInBackground(expectedOutlet, expectedAccount, activeBooking.id, outcome.reusedBooking);
+                }
+                break;
+
+            case NO_BOOKING:
+                clearActiveBooking();
+                showErrorState("No active booking at " + gymName(), outcome.message);
+                retryButton.setText("Book Now for " + gymName());
+                break;
+
+            case NEED_LOGIN:
+                clearActiveBooking();
+                showLoginState(outcome.message.isEmpty() ? "Sign in to Ark to continue." : outcome.message);
+                break;
+
+            case NEED_PASS_SELECTION:
+                showPassPickerDialog(expectedOutlet, expectedAccount, outcome.passChoices);
+                break;
+
+            case ERROR:
+            default:
+                showErrorState("Could not complete booking",
+                    outcome.message.isEmpty() ? "Check your connection and try again." : outcome.message);
+                retryButton.setText("Try Again");
+                break;
+        }
+        updateHeader();
+    }
+
+    private void refreshDoorsInBackground(String expectedOutlet, String expectedAccount, String bookingId, boolean reused) {
+        final int seq = runSeq.get();
+        bgRefreshPool.execute(() -> {
+            try {
+                ArkApiClient.BookingDetails details = orchestrator.refreshBookingDetails(expectedOutlet, bookingId);
+                runOnUiThread(() -> {
+                    if (destroyed || seq != runSeq.get() || !expectedOutlet.equals(outlet())
+                            || !expectedAccount.equals(accountIdentity()) || activeBooking == null
+                            || !bookingId.equals(activeBooking.id)) return;
+                    if (!details.doors.isEmpty()) {
+                        activeDoors = details.doors;
+                        ArkApiClient.DoorInfo exactMain = ArkApiClient.pickMainDoor(details.doors);
+                        if (exactMain != null) {
+                            selectedDoor = exactMain;
+                            saveCachedMainDoor(expectedAccount, expectedOutlet, exactMain);
+                        } else if (selectedDoor != null) {
+                            boolean stillPresent = false;
+                            for (ArkApiClient.DoorInfo d : details.doors) {
+                                if (d.id.equals(selectedDoor.id)) { stillPresent = true; break; }
+                            }
+                            if (!stillPresent) selectedDoor = null;
+                        }
+                        persistCachedActiveBooking();
+                        if (!unlocking) renderReadyState(reused);
+                    }
+                });
+            } catch (ArkApiClient.ApiException e) {
+                if (e.status == 404) {
+                    runOnUiThread(() -> {
+                        if (destroyed || seq != runSeq.get() || activeBooking == null
+                                || !bookingId.equals(activeBooking.id)) return;
+                        clearActiveBooking();
+                        showErrorState("Booking no longer active", "Ark reported this booking expired or was cancelled. Tap Book Now to book again.");
+                        retryButton.setText("Book Now for " + gymName());
+                    });
+                }
+            }
+        });
+    }
+
+    private void revalidateCachedBookingInBackground() {
+        final String expectedOutlet = outlet();
+        final String expectedAccount = accountIdentity();
+        final String cachedId = activeBooking != null ? activeBooking.id : "";
+        final int seq = runSeq.get();
+        bgRefreshPool.execute(() -> {
+            ensureCookiesLoadedOnWorker();
+            if (!api.hasSessionCookie()) return;
+            try {
+                ArkApiClient.BookingInfo live = orchestrator.revalidateCurrentBooking(expectedOutlet);
+                runOnUiThread(() -> {
+                    if (destroyed || seq != runSeq.get() || !expectedOutlet.equals(outlet())
+                            || !expectedAccount.equals(accountIdentity())) return;
+                    if (live == null) {
+                        clearActiveBooking();
+                        if (!unlocking) {
+                            showErrorState("Booking ended or cancelled", "Tap Book Now to reserve the current slot at " + gymName() + ".");
+                            retryButton.setText("Book Now for " + gymName());
+                        }
+                    } else if (!live.id.equals(cachedId)) {
+                        activeBooking = live;
+                        activeBookingEndsAt = AppPolicy.parseArkTimestamp(live.timeEnd);
+                        refreshDoorsInBackground(expectedOutlet, expectedAccount, live.id, true);
+                    }
+                });
+            } catch (Exception ignored) {
+                // Keep cached UI responsive if temporarily offline in stairwell
+            }
+        });
+    }
+
+    private void renderReadyState(boolean reused) {
+        showOnly(readyPanel);
+        readyBadge.setText(reused ? "ACTIVE BOOKING · READY" : "BOOKED NOW · READY");
+        String endLabel = AppPolicy.bookingEndLabel(activeBookingEndsAt, System.currentTimeMillis());
+        readyEndText.setText(endLabel.isEmpty() ? "Active booking at " + gymName() : endLabel);
+        updateRemainingText();
+
+        doorChipsRow.removeAllViews();
+        unlockFeedback.setVisibility(View.GONE);
+
+        if (activeDoors.isEmpty()) {
+            unlockButton.setText("RELOAD DOOR CONTROLS");
+            unlockButton.setBackground(pillBg(COLOR_DARK, 16, 0, 0));
+            unlockButton.setEnabled(true);
+            openEntryWebButton.setVisibility(View.VISIBLE);
+        } else if (selectedDoor == null) {
+            unlockButton.setText("SELECT A DOOR BELOW");
+            unlockButton.setBackground(pillBg(COLOR_MUTED, 16, 0, 0));
+            unlockButton.setEnabled(false);
+            openEntryWebButton.setVisibility(View.GONE);
+            renderDoorPicker(reused);
+        } else {
+            unlockButton.setText("UNLOCK " + selectedDoor.name.toUpperCase(Locale.ROOT));
+            unlockButton.setBackground(pillBg(COLOR_EMERALD, 16, 0, 0));
+            unlockButton.setEnabled(true);
+            openEntryWebButton.setVisibility(View.GONE);
+            if (activeDoors.size() > 1) renderDoorPicker(reused);
+        }
+        updateHeader();
+    }
+
+    private void renderDoorPicker(boolean reused) {
+        TextView pickLabel = new TextView(this);
+        pickLabel.setText("Choose door:");
+        pickLabel.setTextSize(12);
+        pickLabel.setTextColor(COLOR_MUTED);
+        pickLabel.setPadding(0, 0, 0, dp(6));
+        doorChipsRow.addView(pickLabel);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < activeDoors.size(); i++) {
+            final ArkApiClient.DoorInfo door = activeDoors.get(i);
+            boolean isSelected = selectedDoor != null && door.id.equals(selectedDoor.id);
+            Button chip = new Button(this);
+            chip.setText(door.name);
+            chip.setAllCaps(false);
+            chip.setTextSize(12);
+            chip.setTypeface(null, isSelected ? Typeface.BOLD : Typeface.NORMAL);
+            chip.setTextColor(isSelected ? Color.WHITE : COLOR_TEXT);
+            chip.setBackground(pillBg(isSelected ? COLOR_DARK : COLOR_BG, 18, COLOR_BORDER, isSelected ? 0 : 1));
+            chip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            chip.setOnClickListener(v -> {
+                selectedDoor = door;
+                renderReadyState(reused);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            row.addView(chip, lp);
+        }
+        doorChipsRow.addView(row);
+    }
+
+    private void updateRemainingText() {
+        if (activeBookingEndsAt <= 0) {
+            readyRemaining.setText(gymName());
+            return;
+        }
+        String rem = AppPolicy.remainingLabel(activeBookingEndsAt, System.currentTimeMillis());
+        readyRemaining.setText(rem.isEmpty() ? "Slot ended — tap Book Now for next slot" : (gymName() + " · " + rem));
+    }
+
+    private void triggerUnlock() {
+        if (unlocking || busy || destroyed) return;
+        if (activeDoors.isEmpty()) {
+            startFlow(entryOnly, true, System.nanoTime());
+            return;
+        }
+        if (selectedDoor == null) {
+            Toast.makeText(this, "Choose a door first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Never silently convert an expired unlock tap into a new booking!
+        if (activeBookingEndsAt > 0 && System.currentTimeMillis() >= activeBookingEndsAt) {
+            clearActiveBooking();
+            showErrorState("Booking ended", "Your slot at " + gymName() + " has ended. Tap Book Now to reserve the next slot.");
+            retryButton.setText("Book Now for " + gymName());
+            return;
+        }
+        unlockButton.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        unlocking = true;
+        final int seq = runSeq.get();
+        final String doorId = selectedDoor.id;
+        final String doorName = selectedDoor.name;
+        final String currentOutlet = outlet();
+        final String currentAccount = accountIdentity();
+
+        unlockButton.setEnabled(false);
+        unlockButton.setText("UNLOCKING…");
+        unlockFeedback.setVisibility(View.GONE);
+        updateHeader();
+
+        worker.execute(() -> {
+            ensureCookiesLoadedOnWorker();
+            FastBookingOrchestrator.UnlockOutcome res = orchestrator.unlockDoor(
+                currentOutlet, doorId, this::loadCredentialsLazilyOnWorker);
+            runOnUiThread(() -> {
+                if (destroyed || seq != runSeq.get() || !currentOutlet.equals(outlet())
+                        || !currentAccount.equals(accountIdentity())) {
+                    unlocking = false;
+                    updateHeader();
+                    return;
+                }
+                unlocking = false;
+                updateHeader();
+                if (res.ok) {
+                    speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(res.elapsedMs));
+                    speedPill.setVisibility(View.VISIBLE);
+                    unlockButton.setText(doorName.toUpperCase(Locale.ROOT) + " UNLOCKED ✓");
+                    unlockButton.setBackground(pillBg(COLOR_EMERALD_DONE, 16, 0, 0));
+                    unlockFeedback.setText("Door unlocked! Push open now.");
+                    unlockFeedback.setTextColor(COLOR_EMERALD_DONE);
+                    unlockFeedback.setVisibility(View.VISIBLE);
+                    handler.postDelayed(() -> {
+                        if (!destroyed && !unlocking && seq == runSeq.get() && selectedDoor != null) {
+                            unlockButton.setEnabled(true);
+                            unlockButton.setText("UNLOCK " + selectedDoor.name.toUpperCase(Locale.ROOT));
+                            unlockButton.setBackground(pillBg(COLOR_EMERALD, 16, 0, 0));
+                        }
+                    }, 2200L);
+                } else if (res.needLogin) {
+                    showLoginState(res.message.isEmpty() ? "Session expired. Sign in to unlock." : res.message);
+                } else {
+                    unlockButton.setEnabled(true);
+                    unlockButton.setText("TRY UNLOCK AGAIN");
+                    unlockFeedback.setText(res.message.isEmpty() ? "Unlock failed — tap again or open Ark Entry." : res.message);
+                    unlockFeedback.setTextColor(COLOR_ERR_TEXT);
+                    unlockFeedback.setVisibility(View.VISIBLE);
+                    openEntryWebButton.setVisibility(View.VISIBLE);
+                }
+            });
+        });
+    }
+
+    private void showLoadingState(String title, String detail) {
+        loadingTitle.setText(title);
+        loadingDetail.setText(detail);
+        showOnly(loadingPanel);
+    }
+
+    private void showLoginState(String message) {
+        loginMessage.setText(message);
+        loginError.setVisibility(View.GONE);
+        loginSubmitButton.setEnabled(true);
+        loginSubmitButton.setText("Sign In & Instant Book");
+        if (loginEmail.getText().toString().trim().isEmpty() && vault.hasLogin()) {
+            worker.execute(() -> {
+                FastBookingOrchestrator.Credentials saved = loadCredentialsLazilyOnWorker();
+                if (saved != null) {
+                    runOnUiThread(() -> {
+                        if (!destroyed && loginEmail.getText().toString().trim().isEmpty()) {
+                            loginEmail.setText(saved.identifier);
+                        }
+                    });
+                }
+            });
+        }
+        showOnly(loginPanel);
+        updateHeader();
+    }
+
+    private void showErrorState(String title, String detail) {
+        errorTitle.setText(title);
+        errorDetail.setText(detail);
+        showOnly(errorPanel);
+        updateHeader();
+    }
+
+    private void submitInlineLogin() {
+        if (busy || unlocking || destroyed) return;
+        String email = loginEmail.getText().toString().trim();
+        String pw = loginPassword.getText().toString();
+        if (email.isEmpty() || pw.isEmpty()) {
+            loginError.setText("Enter both your Ark email and password.");
+            loginError.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (email.length() > 320 || pw.length() > 4096) {
+            loginError.setText("Check your login details.");
+            loginError.setVisibility(View.VISIBLE);
+            return;
+        }
+        final int seq = runSeq.incrementAndGet();
+        final long startNano = System.nanoTime();
+        busy = true;
+        loginError.setVisibility(View.GONE);
+        loginSubmitButton.setEnabled(false);
+        loginSubmitButton.setText("Signing in…");
+        updateHeader();
+
+        worker.execute(() -> {
+            ensureCookiesLoadedOnWorker();
+            ArkApiClient.AuthResult result = api.signIn(email, pw, "");
+            boolean saveFailed = false;
+            if (result.type == ArkApiClient.AuthResult.Type.SUCCESS) {
+                try {
+                    vault.save(new CredentialVault.Login(email, pw, result.identity));
+                } catch (Exception ignored) {
+                    saveFailed = true;
+                }
+            }
+            final boolean finalSaveFailed = saveFailed;
+            long ms = Math.max(0L, (System.nanoTime() - startNano) / 1_000_000L);
+            runOnUiThread(() -> {
+                if (destroyed || seq != runSeq.get()) return;
+                busy = false;
+                if (result.type == ArkApiClient.AuthResult.Type.SUCCESS) {
+                    String prevAccount = accountIdentity();
+                    if (!prevAccount.equals(result.identity)) {
+                        clearActiveBooking();
+                        prefs.edit()
+                            .putString(PREF_ACCOUNT_ID, result.identity)
+                            .remove(PREF_PASS_ID)
+                            .remove(PREF_PASS_OUTLET)
+                            .remove(PREF_PASS_ACCOUNT)
+                            .apply();
+                    }
+                    loginPassword.setText("");
+                    if (finalSaveFailed) {
+                        Toast.makeText(this, "Signed in, but password could not be saved in Keystore.", Toast.LENGTH_LONG).show();
+                    }
+                    speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(ms));
+                    speedPill.setVisibility(View.VISIBLE);
+                    if (outlet().isEmpty()) {
+                        updateHeader();
+                        selectGym();
+                    } else {
+                        startFlow(entryOnly, true, startNano);
+                    }
+                } else {
+                    loginSubmitButton.setEnabled(true);
+                    loginSubmitButton.setText("Sign In & Instant Book");
+                    loginError.setText(result.message.isEmpty() ? "Could not sign in to Ark." : result.message);
+                    loginError.setVisibility(View.VISIBLE);
+                    updateHeader();
+                }
+            });
+        });
+    }
+
+    private void showPassPickerDialog(String outletId, String accountId, List<ArkApiClient.PassInfo> passes) {
+        String[] labels = new String[passes.size()];
+        for (int i = 0; i < passes.size(); i++) {
+            ArkApiClient.PassInfo p = passes.get(i);
+            labels[i] = p.name + (p.isSubscription ? " (Subscription)" : " (Single/Pack Pass)");
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Choose pass for " + gymName())
+            .setItems(labels, (d, which) -> {
+                ArkApiClient.PassInfo chosen = passes.get(which);
+                prefs.edit()
+                    .putString(PREF_PASS_ID, chosen.id)
+                    .putString(PREF_PASS_OUTLET, outletId)
+                    .putString(PREF_PASS_ACCOUNT, accountId)
+                    .apply();
+                startFlow(false, true, System.nanoTime());
+            })
+            .setNegativeButton("Cancel", (d, w) -> showErrorState("Pass selection cancelled", "Tap Book Now when ready."))
+            .show();
+    }
+
     private void selectGym() {
-        if (busy || signingIn || loginDialogVisible || gymDialog != null || destroyed) return;
+        if (busy || unlocking || gymDialog != null || destroyed) return;
         LinearLayout picker = new LinearLayout(this);
         picker.setOrientation(LinearLayout.VERTICAL);
         picker.setFocusableInTouchMode(true);
+
         EditText search = new EditText(this);
         search.setSingleLine(true);
         search.setHint("Search gyms");
-        LinearLayout.LayoutParams searchLayout = new LinearLayout.LayoutParams(-1, -2);
-        searchLayout.setMargins(dp(20), 0, dp(20), 0);
-        picker.addView(search, searchLayout);
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2);
+        searchLp.setMargins(dp(20), dp(8), dp(20), dp(4));
+        picker.addView(search, searchLp);
 
         ListView list = new ListView(this);
         ArrayAdapter<String> names = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
         list.setAdapter(names);
         picker.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
         TextView empty = new TextView(this);
         empty.setText("No matching gyms");
         empty.setPadding(dp(20), dp(12), dp(20), 0);
@@ -500,8 +1123,11 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) {}
         });
 
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Choose gym").setView(picker)
-            .setNegativeButton("Cancel", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Choose Ark Grit gym")
+            .setView(picker)
+            .setNegativeButton("Cancel", null)
+            .create();
         list.setOnItemClickListener((parent, row, position, id) -> {
             String selected = matchingIds.get(position);
             dialog.dismiss();
@@ -514,253 +1140,368 @@ public final class MainActivity extends Activity {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
+
     private void filterGyms(String query, ArrayList<String> matchingIds, ArrayAdapter<String> names) {
         String term = query.trim().toLowerCase(Locale.ROOT);
         matchingIds.clear();
         names.setNotifyOnChange(false);
         names.clear();
-        for (Map.Entry<String, String> outlet : outlets.entrySet()) {
-            if (!outlet.getValue().toLowerCase(Locale.ROOT).contains(term)) continue;
-            matchingIds.add(outlet.getKey());
-            names.add(outlet.getValue());
+        for (Map.Entry<String, String> entry : outlets.entrySet()) {
+            if (!entry.getValue().toLowerCase(Locale.ROOT).contains(term)) continue;
+            matchingIds.add(entry.getKey());
+            names.add(entry.getValue());
         }
         names.notifyDataSetChanged();
     }
+
     private void setGym(String value) {
         if (!outlets.containsKey(value)) return;
-        if (value.equals(outlet())) return;
-
-        // Keep the old entry page from remaining actionable after an outlet switch.
-        websiteSignIn = false; entryOnly = false;
-        wantRun = false; selectingDoor = false; runToken = "";
-        web.stopLoading(); pageReady = false; clearOutletHistory = true;
-        web.loadUrl("about:blank");
-        prefs.edit().putString("outlet", value).remove("passId").apply();
-        updateSubtitle();
-        clearEntry();
-        setBusy(false);
-        status.setText("Gym set to " + gymName() + ". Sign in to Ark if needed, then tap Book now.");
-    }
-    private boolean isLoginPage(String url) {
-        return AppPolicy.officialPage(url) && "/login".equals(Uri.parse(url).getPath());
-    }
-    private void resetLogin() {
-        signingIn = false; loginStarted = false; loginToken = "";
-        loginIdentifier = ""; loginPassword = ""; expectedIdentity = ""; manualLogin = false;
-    }
-    private void startLogin(String identifier, String password, String identity, boolean manual) {
-        runToken = ""; wantRun = false; selectingDoor = false; websiteSignIn = false; clearEntry();
-        automaticLoginTried = true; manualLogin = manual; signingIn = true; loginStarted = false;
-        loginIdentifier = identifier; loginPassword = password; expectedIdentity = identity;
-        loginToken = UUID.randomUUID().toString(); loginStartedAt = System.currentTimeMillis();
-        pageReady = false; setBusy(false); status.setText(manual ? "Verifying your Ark login…" : "Signing you back in to Ark…");
-        web.loadUrl("https://arkkies.com/login");
-    }
-    private void maybeLogin() {
-        if (destroyed || !pageReady || loginDialogVisible || gymDialog != null || !isLoginPage(web.getUrl())) return;
-        if (!signingIn) {
-            if (!wantRun || busy) return;
-            if (automaticLoginTried || !vault.hasLogin()) {
-                wantRun = false; runToken = ""; setBusy(false);
-                websiteSignIn = true;
-                status.setText("Sign in on Ark’s website below. When you’re ready, " + retryAction() + ".");
-                return;
-            }
-            automaticLoginTried = true;
-            try {
-                CredentialVault.Login saved = vault.read();
-                if (saved != null) startLogin(saved.identifier, saved.password, saved.identity, false);
-            } catch (Exception error) {
-                wantRun = false; setBusy(false);
-                status.setText("Saved login could not be unlocked. Use Account → Save Ark login to enter it again.");
-            }
-            return;
-        }
-        if (loginStarted) return;
-        loginStarted = true;
-        try {
-            JSONObject config = new JSONObject(); config.put("identifier", loginIdentifier);
-            config.put("password", loginPassword); config.put("expectedIdentity", expectedIdentity);
-            String prefix = "gymnow://login?token=" + Uri.encode(loginToken);
-            web.evaluateJavascript("(function(){\n" + loginScript + "\nconst configuration=" + config.toString() + ";" +
-                "signInArk(configuration).then(function(result){location.href=" + JSONObject.quote(prefix) +
-                "+'&type='+encodeURIComponent(result.type)+'&identity='+encodeURIComponent(result.identity||'');});})();", null);
-            // Automatic attempts do not need to retain the plaintext in native state.
-            if (!manualLogin) loginPassword = "";
-        } catch (Exception error) {
-            resetLogin(); wantRun = false; setBusy(false); status.setText("Automatic sign-in could not start. Use the Ark login below.");
-        }
-    }
-    private void loginResult(Uri uri) {
-        if (!signingIn || !isLoginPage(web.getUrl()) || !loginToken.equals(uri.getQueryParameter("token"))) return;
-        String type = uri.getQueryParameter("type"), identity = uri.getQueryParameter("identity");
-        if ("success".equals(type) && !manualLogin && !expectedIdentity.equals(identity)) type = "mismatch";
-        if ("success".equals(type) && identity != null && !identity.isEmpty() && identity.length() <= 256) {
-            boolean continueAttempt = !manualLogin;
-            boolean saved = true;
-            if (manualLogin) {
-                try {
-                    vault.save(new CredentialVault.Login(loginIdentifier, loginPassword, identity));
-                    prefs.edit().remove("passId").apply();
-                } catch (Exception error) { saved = false; }
-            }
-            resetLogin(); CookieManager.getInstance().flush();
-            if (!saved) {
-                wantRun = false; setBusy(false);
-                status.setText("Signed in. To continue, " + retryAction() + ". Try Account → Save Ark login again to save your password.");
-            } else if (continueAttempt) resumeFlow();
-            else {
-                entryOnly = false;
-                updateSubtitle();
-                pageReady = false; clearOutletHistory = true;
-                web.loadUrl("about:blank");
-                setBusy(false);
-                status.setText("Ark login saved. Tap Book now when you’re ready.");
-            }
+        boolean changed = !value.equals(outlet());
+        prefs.edit()
+            .putString(PREF_OUTLET, value)
+            .remove(PREF_PASS_ID)
+            .remove(PREF_PASS_OUTLET)
+            .remove(PREF_PASS_ACCOUNT)
+            .apply();
+        if (changed) clearActiveBooking();
+        updateHeader();
+        if (!vault.hasLogin() && !api.hasSessionCookie()) {
+            showLoginState("Sign in once to enable instant booking at " + gymName() + ".");
+        } else if (isInstantBookEnabled()) {
+            startFlow(false, true, System.nanoTime());
         } else {
-            resetLogin(); wantRun = false; setBusy(false);
-            if ("invalid".equals(type)) status.setText("Ark did not accept the login. Use Account → Save Ark login to update it. No automatic retry was made.");
-            else if ("limited".equals(type)) status.setText("Ark has limited sign-in attempts. Wait before trying again.");
-            else if ("network".equals(type)) status.setText("Sign-in could not connect. Check your connection, then " + retryAction() + ".");
-            else if ("mismatch".equals(type)) status.setText("Ark returned a different account. Use Account → Switch Ark account before continuing.");
-            else status.setText("Sign in on Ark’s website below, then " + retryAction() + ".");
+            showErrorState("Gym set to " + gymName(), "Tap Book Now when you are ready.");
+            retryButton.setText("Book Now for " + gymName());
         }
     }
-    private void showSavedLoginDialog(String identifier) {
-        if (outlet().isEmpty() || loginDialogVisible || busy || wantRun || signingIn || signOutPending) return;
-        loginDialogVisible = true;
-        LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(22), dp(8), dp(22), dp(8));
-        TextView explanation = new TextView(this);
-        explanation.setText("Optional. GymTime sends your login to Ark and, once verified, stores it encrypted on this phone. GymTime can use it when Ark signs you out. For website sign-in only, cancel and tap Sign in to Ark.");
-        form.addView(explanation);
-        EditText email = new EditText(this); email.setSingleLine(true); email.setHint("Ark email address");
-        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        email.setText(identifier); email.setSaveEnabled(false); form.addView(email);
-        EditText password = new EditText(this); password.setSingleLine(true); password.setHint("Ark password");
-        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        password.setSaveEnabled(false); form.addView(password);
-        TextView error = new TextView(this); error.setTextColor(Color.rgb(160, 35, 35)); form.addView(error);
-        ScrollView scroll = new ScrollView(this); scroll.addView(form);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Remember Ark login")
-            .setView(scroll).setPositiveButton("Save & sign in", null)
-            .setNegativeButton("Cancel", null).create();
-        dialog.setOnDismissListener(d -> { password.setText(""); loginDialogVisible = false; });
-        dialog.setOnShowListener(d -> {
-            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String id = email.getText().toString().trim(), secret = password.getText().toString();
-                if (id.isEmpty() || secret.isEmpty()) { error.setText("Enter your email address and password."); return; }
-                if (id.length() > 320 || secret.length() > 4096) { error.setText("Check your login details."); return; }
-                dialog.dismiss(); startLogin(id, secret, "", true);
-            });
-        });
-        dialog.show();
-    }
-    private void accountMenu() {
-        if (outlet().isEmpty() || busy || wantRun || signingIn || signOutPending) return;
-        String destination = prefs.getBoolean("chrome", false) ? "Keep entry inside GymTime (auto Main Door)" : "Open entry in Chrome (choose door there)";
-        String[] actions = {"Save Ark login / change password", "Forget saved password",
-            "Switch Ark account / sign out", "Choose subscription again", destination,
-            "Check entry only", "Add Entry only to home screen", "About & privacy"};
-        new AlertDialog.Builder(this).setTitle("Account & entry").setItems(actions, (dialog, which) -> {
+
+    private void showAccountMenu() {
+        if (busy || unlocking || destroyed) return;
+        String autoLabel = isInstantBookEnabled()
+            ? "Instant book on open: ON (tap to turn OFF)"
+            : "Instant book on open: OFF (tap to turn ON)";
+        String[] actions = {
+            autoLabel,
+            "Update Ark login / password",
+            "Check entry only (don't book)",
+            "Choose pass / subscription again",
+            "Add Entry Only home shortcut",
+            "Reset stuck booking lock & door cache",
+            "Sign out & forget login",
+            "About & privacy"
+        };
+        new AlertDialog.Builder(this).setTitle("Account & Settings").setItems(actions, (d, which) -> {
             if (which == 0) {
-                String identifier = "";
-                try { CredentialVault.Login login = vault.read(); if (login != null) identifier = login.identifier; } catch (Exception ignored) {}
-                showSavedLoginDialog(identifier);
+                boolean next = !isInstantBookEnabled();
+                prefs.edit().putBoolean(PREF_INSTANT_BOOK, next).apply();
+                updateHeader();
+                Toast.makeText(this, next ? "Instant book on open enabled" : "Instant book on open disabled", Toast.LENGTH_SHORT).show();
             } else if (which == 1) {
-                new AlertDialog.Builder(this).setTitle("Forget saved password?")
-                    .setMessage("Automatic sign-in will stop. Your current Ark session stays signed in until it expires.")
-                    .setPositiveButton("Forget", (d,w) -> {
-                        try { vault.clear(); status.setText("Saved password removed from this phone."); }
-                        catch (Exception error) { status.setText("Saved password could not be fully removed. Clear GymTime’s app storage in Android Settings."); }
-                    }).setNegativeButton("Cancel", null).show();
-            } else if (which == 2) new AlertDialog.Builder(this).setTitle("Sign out and forget login?")
-                .setMessage("This removes the saved password and Ark sign-in from GymTime on this phone.")
-                .setPositiveButton("Sign out", (d,w) -> signOut()).setNegativeButton("Cancel", null).show();
-            else if (which == 3) { prefs.edit().remove("passId").apply(); status.setText("You can choose a subscription on the next new booking."); }
-            else if (which == 4) {
-                boolean chrome = !prefs.getBoolean("chrome", false); prefs.edit().putBoolean("chrome", chrome).apply();
-                status.setText(chrome ? "Chrome entry needs its own sign-in and door choice. Automatic Main Door selection stays inside GymTime." : "Entry stays in GymTime and Main Door is selected automatically.");
-            } else if (which == 5) begin(true);
-            else if (which == 6) pinEntryShortcut();
-            else new AlertDialog.Builder(this).setTitle("About GymTime")
-                .setMessage("Saved login is optional. Your email and password are encrypted on this phone with an Android Keystore key after Ark verifies them. Login requests go directly to api.arkkies.com over HTTPS. No helper server, analytics or cloud credential backup is used. Account lets you forget the password or sign out. Existing Ark sessions are reused; an explicit booking or entry check gets one automatic login attempt if the session expires. GymTime is unofficial and is not affiliated with Ark Grit. Unlock remains on Ark’s page.")
-                .setPositiveButton("OK", null).show();
+                showLoginState("Enter your Ark email and password to update your saved login.");
+            } else if (which == 2) {
+                startFlow(true, true, System.nanoTime());
+            } else if (which == 3) {
+                prefs.edit().remove(PREF_PASS_ID).remove(PREF_PASS_OUTLET).remove(PREF_PASS_ACCOUNT).apply();
+                Toast.makeText(this, "You will be asked to choose a pass if multiple match.", Toast.LENGTH_SHORT).show();
+            } else if (which == 4) {
+                pinEntryShortcut();
+            } else if (which == 5) {
+                orchestrator.clearPendingLocks();
+                clearActiveBooking();
+                prefs.edit().remove(PREF_CACHED_DOORS).apply();
+                Toast.makeText(this, "Booking cache, door cache & lock cleared.", Toast.LENGTH_SHORT).show();
+                startFlow(false, true, System.nanoTime());
+            } else if (which == 6) {
+                new AlertDialog.Builder(this)
+                    .setTitle("Sign out?")
+                    .setMessage("Removes your encrypted login and session from this phone.")
+                    .setPositiveButton("Sign out", (dialog, w) -> signOut())
+                    .setNegativeButton("Cancel", null).show();
+            } else {
+                new AlertDialog.Builder(this)
+                    .setTitle("About GymTime v2.0")
+                    .setMessage("Fast native booking & door unlock helper for Ark Grit (all 19 outlets).\n\n"
+                        + "• Connects directly to https://api.arkkies.com over HTTPS (no middleman server, no analytics).\n"
+                        + "• Saved login and session cookies are encrypted on-device with Android Keystore AES-256-GCM.\n"
+                        + "• Unofficial app, not affiliated with Ark Grit.")
+                    .setPositiveButton("OK", null).show();
+            }
         }).show();
     }
+
     private void signOut() {
-        try { vault.clear(); }
-        catch (Exception error) { showError("Saved login could not be removed. Clear GymTime’s app storage in Android Settings before switching accounts."); return; }
-        resetLogin(); runToken = ""; wantRun = false; selectingDoor = false; automaticLoginTried = true;
-        websiteSignIn = false; signOutPending = true;
-        prefs.edit().remove("passId").apply(); clearEntry(); setBusy(false);
-        web.stopLoading(); pageReady = false;
-        CookieManager.getInstance().removeAllCookies(cleared -> {
-            if (destroyed) return;
-            CookieManager.getInstance().flush(); WebStorage.getInstance().deleteAllData();
-            web.clearCache(true); web.clearFormData(); web.clearHistory();
-            web.loadUrl("about:blank");
-            clearOutletHistory = true;
-            signOutPending = false; setBusy(false);
-            status.setText("Signed out. Tap Sign in to Ark when you’re ready.");
+        final int seq = runSeq.incrementAndGet();
+        busy = true;
+        updateHeader();
+        showLoadingState("Signing out…", "Clearing saved credentials…");
+        worker.execute(() -> {
+            boolean vaultClearFailed = false;
+            try {
+                vault.clear();
+            } catch (Exception ignored) {
+                vaultClearFailed = true;
+            }
+            api.clearCookies();
+            orchestrator.clearPendingLocks();
+            final boolean finalFailed = vaultClearFailed;
+            runOnUiThread(() -> {
+                if (destroyed || seq != runSeq.get()) return;
+                busy = false;
+                clearActiveBooking();
+                prefs.edit()
+                    .remove(PREF_ACCOUNT_ID)
+                    .remove(PREF_PASS_ID)
+                    .remove(PREF_PASS_OUTLET)
+                    .remove(PREF_PASS_ACCOUNT)
+                    .remove(PREF_CACHED_DOORS)
+                    .apply();
+                loginEmail.setText("");
+                loginPassword.setText("");
+                speedPill.setVisibility(View.GONE);
+                if (finalFailed) {
+                    showErrorState("Could not fully remove saved login",
+                        "Clear GymTime's app storage in Android Settings before switching accounts.");
+                } else {
+                    showLoginState("Signed out. Sign in below when ready.");
+                }
+            });
         });
     }
-    private void showError(String value) {
-        status.setText(value == null || value.isEmpty() ? "Check the official Ark page below." : value);
+
+    private void pinEntryShortcut() {
+        bgRefreshPool.execute(() -> {
+            try {
+                ShortcutManager manager = getSystemService(ShortcutManager.class);
+                if (manager != null && manager.isRequestPinShortcutSupported()) {
+                    Intent intent = new Intent(this, MainActivity.class).setAction(ACTION_ENTRY_ONLY);
+                    ShortcutInfo shortcut = new ShortcutInfo.Builder(this, "entry-only")
+                        .setShortLabel("Entry only")
+                        .setIcon(Icon.createWithResource(this, R.drawable.ic_entry_shortcut))
+                        .setIntent(intent)
+                        .build();
+                    if (manager.requestPinShortcut(shortcut, null)) return;
+                }
+            } catch (Exception ignored) {}
+            runOnUiThread(() -> {
+                if (!destroyed) Toast.makeText(this, "Couldn't add shortcut. Use Account → Check entry only.", Toast.LENGTH_LONG).show();
+            });
+        });
     }
-    private String asset(String name) throws Exception {
-        try (InputStream input = getAssets().open(name); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096]; int n;
-            while ((n = input.read(buffer)) != -1) output.write(buffer,0,n);
-            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+
+    private void openArkWebsite() {
+        String url = AppPolicy.bookingStartUrl(outlet());
+        if (url == null) url = "https://arkkies.com/login";
+        openBrowser(url);
+    }
+
+    private void openEntryInBrowser() {
+        if (activeBooking != null && AppPolicy.validBookingId(activeBooking.id)) {
+            openBrowser(AppPolicy.entryUrl(activeBooking.id));
+        } else {
+            openArkWebsite();
         }
     }
-    @Override public void onNewIntent(Intent intent) {
+
+    private void openBrowser(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception ignored) {
+            Toast.makeText(this, "Open arkkies.com in your browser.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private FastBookingOrchestrator.Credentials loadCredentialsLazilyOnWorker() {
+        try {
+            CredentialVault.Login saved = vault.read();
+            if (saved != null) {
+                return new FastBookingOrchestrator.Credentials(saved.identifier, saved.password, saved.identity);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private ArkApiClient.DoorInfo readCachedMainDoor(String accountId, String outletId) {
+        if (accountId == null || accountId.isEmpty() || outletId == null || outletId.isEmpty()) return null;
+        String raw = prefs.getString(PREF_CACHED_DOORS, null);
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            Map<String, Object> root = MiniJson.parseObject(raw);
+            Map<String, Object> entry = MiniJson.asObject(root.get(accountId + "|" + outletId));
+            if (entry == null) return null;
+            String id = MiniJson.asString(entry.get("id"));
+            String name = MiniJson.asString(entry.get("name"));
+            if (id != null && !id.isEmpty() && name != null && !name.isEmpty()) {
+                return new ArkApiClient.DoorInfo(id, name);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void saveCachedMainDoor(String accountId, String outletId, ArkApiClient.DoorInfo door) {
+        if (accountId == null || accountId.isEmpty() || outletId == null || outletId.isEmpty() || door == null) return;
+        try {
+            Map<String, Object> root;
+            String raw = prefs.getString(PREF_CACHED_DOORS, null);
+            root = (raw != null && !raw.isEmpty()) ? new LinkedHashMap<>(MiniJson.parseObject(raw)) : new LinkedHashMap<>();
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("id", door.id);
+            entry.put("name", door.name);
+            root.put(accountId + "|" + outletId, entry);
+            prefs.edit().putString(PREF_CACHED_DOORS, MiniJson.stringify(root)).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void persistCachedActiveBooking() {
+        if (activeBooking == null || activeBookingEndsAt <= System.currentTimeMillis() || accountIdentity().isEmpty()) {
+            prefs.edit().remove(PREF_CACHED_BOOKING).apply();
+            return;
+        }
+        try {
+            Map<String, Object> obj = new LinkedHashMap<>();
+            obj.put("accountId", accountIdentity());
+            obj.put("id", activeBooking.id);
+            obj.put("outletId", activeBooking.outletId);
+            obj.put("purposeType", activeBooking.purposeType);
+            obj.put("timeStart", activeBooking.timeStart);
+            obj.put("timeEnd", activeBooking.timeEnd);
+            obj.put("endsAt", activeBookingEndsAt);
+            List<Object> doors = new ArrayList<>();
+            for (ArkApiClient.DoorInfo d : activeDoors) {
+                Map<String, Object> dm = new LinkedHashMap<>();
+                dm.put("id", d.id);
+                dm.put("name", d.name);
+                doors.add(dm);
+            }
+            obj.put("doors", doors);
+            prefs.edit().putString(PREF_CACHED_BOOKING, MiniJson.stringify(obj)).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void restoreCachedActiveBooking() {
+        String raw = prefs.getString(PREF_CACHED_BOOKING, null);
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            Map<String, Object> obj = MiniJson.parseObject(raw);
+            String savedAccount = MiniJson.asString(obj.get("accountId"));
+            String outletId = MiniJson.asString(obj.get("outletId"));
+            String id = MiniJson.asString(obj.get("id"));
+            Number endsAtNum = obj.get("endsAt") instanceof Number ? (Number) obj.get("endsAt") : null;
+            long endsAt = endsAtNum != null ? endsAtNum.longValue() : 0L;
+            if (accountIdentity().isEmpty() || !accountIdentity().equals(savedAccount)
+                    || !outlet().equals(outletId) || !AppPolicy.validBookingId(id)
+                    || endsAt <= System.currentTimeMillis() + 15_000L) {
+                prefs.edit().remove(PREF_CACHED_BOOKING).apply();
+                return;
+            }
+            List<ArkApiClient.DoorInfo> doors = new ArrayList<>();
+            List<Object> rawDoors = MiniJson.asArray(obj.get("doors"));
+            if (rawDoors != null) {
+                for (Object item : rawDoors) {
+                    Map<String, Object> dm = MiniJson.asObject(item);
+                    if (dm == null) continue;
+                    String did = MiniJson.asString(dm.get("id"));
+                    String dname = MiniJson.asString(dm.get("name"));
+                    if (did != null && !did.isEmpty()) doors.add(new ArkApiClient.DoorInfo(did, dname == null ? "Door" : dname));
+                }
+            }
+            activeBooking = new ArkApiClient.BookingInfo(
+                id, outletId,
+                MiniJson.asString(obj.get("purposeType")),
+                MiniJson.asString(obj.get("timeStart")),
+                MiniJson.asString(obj.get("timeEnd")));
+            activeBookingEndsAt = endsAt;
+            activeDoors = doors;
+            selectedDoor = ArkApiClient.pickMainDoor(doors);
+        } catch (Exception ignored) {
+            prefs.edit().remove(PREF_CACHED_BOOKING).apply();
+        }
+    }
+
+    private void clearActiveBooking() {
+        activeBooking = null;
+        activeBookingEndsAt = 0L;
+        activeDoors = Collections.emptyList();
+        selectedDoor = null;
+        prefs.edit().remove(PREF_CACHED_BOOKING).apply();
+    }
+
+    // Ticker ONLY updates countdown or clears expired UI — NEVER silently creates bookings!
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed) return;
+            if (activeBooking != null && activeBookingEndsAt > 0) {
+                if (System.currentTimeMillis() >= activeBookingEndsAt) {
+                    clearActiveBooking();
+                    if (!busy && !unlocking && readyPanel.getVisibility() == View.VISIBLE) {
+                        showErrorState("Slot ended", "Your booking at " + gymName() + " ended. Tap Book Now for the next slot.");
+                        retryButton.setText("Book Now for " + gymName());
+                    }
+                } else if (readyPanel.getVisibility() == View.VISIBLE) {
+                    updateRemainingText();
+                }
+            }
+            handler.postDelayed(this, 15_000L);
+        }
+    };
+
+    private String asset(String name) throws Exception {
+        try (InputStream input = getAssets().open(name); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = input.read(buf)) != -1) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        launchPending = true;
+        pendingIntentHandled = false;
     }
-    @Override protected void onPostResume() {
+
+    @Override
+    protected void onPostResume() {
         super.onPostResume();
-        if (!launchPending || script == null) return;
-        launchPending = false;
-        boolean requestedEntryOnly = ACTION_ENTRY_ONLY.equals(getIntent().getAction());
-        if (gymDialog != null && requestedEntryOnly != entryOnly) {
-            AlertDialog previousPicker = gymDialog;
-            gymDialog = null;
-            previousPicker.dismiss();
+        if (destroyed || outlets.isEmpty()) return;
+
+        if (!pendingIntentHandled) {
+            pendingIntentHandled = true;
+            boolean requestedEntry = ACTION_ENTRY_ONLY.equals(getIntent().getAction());
+            if (outlet().isEmpty()) {
+                selectGym();
+                return;
+            }
+            if (requestedEntry) {
+                startFlow(true, true, System.nanoTime());
+                return;
+            }
+            if (hasActiveLocalBooking()) {
+                speedPill.setText("⚡ Instant");
+                speedPill.setVisibility(View.VISIBLE);
+                renderReadyState(true);
+                revalidateCachedBookingInBackground();
+                return;
+            }
+            if (isInstantBookEnabled() && (vault.hasLogin() || api.hasSessionCookie())) {
+                startFlow(false, false, System.nanoTime());
+                return;
+            }
+        } else if (!busy && !unlocking && hasActiveLocalBooking() && readyPanel.getVisibility() == View.VISIBLE) {
+            updateRemainingText();
         }
-        if (requestedEntryOnly) begin(true);
-        else if (outlet().isEmpty()) selectGym();
-        else if (!busy && !wantRun && !signingIn && !websiteSignIn && !selectingDoor && lastEntry.isEmpty()) {
-            entryOnly = false;
-            updateSubtitle();
-            showReady();
-        }
     }
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-        state.putBoolean(STATE_ENTRY_ONLY, entryOnly);
-    }
-    @Override public void onBackPressed() {
-        if (signingIn || wantRun) {
-            boolean cancelledSignIn = signingIn;
-            resetLogin(); wantRun = false; runToken = "";
-            web.stopLoading();
-            pageReady = false; clearOutletHistory = true;
-            web.loadUrl("about:blank");
-            setBusy(false);
-            status.setText((cancelledSignIn ? "Sign-in cancelled. To continue, " : "Check cancelled. To continue, ")
-                + retryAction() + ".");
-        } else if (web != null && !clearOutletHistory && web.canGoBack() && !busy) web.goBack();
-        else super.onBackPressed();
-    }
-    @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
-    @Override protected void onDestroy() {
-        destroyed = true; resetLogin(); handler.removeCallbacksAndMessages(null);
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        runSeq.incrementAndGet();
+        handler.removeCallbacksAndMessages(null);
         if (gymDialog != null) gymDialog.dismiss();
-        if (web != null) web.destroy();
+        orchestrator.shutdown();
+        worker.shutdownNow();
+        bgRefreshPool.shutdownNow();
         super.onDestroy();
     }
 }

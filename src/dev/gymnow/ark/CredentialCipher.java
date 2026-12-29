@@ -10,12 +10,17 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class CredentialCipher {
     private static final byte VERSION = 1;
     private static final byte[] CONTEXT = "dev.gymnow.ark.saved-login.v1".getBytes(StandardCharsets.UTF_8);
+
     private CredentialCipher() {}
 
     public static byte[] encrypt(SecretKey key, byte[] plaintext) throws Exception {
+        return encrypt(key, plaintext, CONTEXT);
+    }
+
+    public static byte[] encrypt(SecretKey key, byte[] plaintext, byte[] aad) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key);
-        cipher.updateAAD(CONTEXT);
+        cipher.updateAAD(aad);
         byte[] iv = cipher.getIV();
         if (iv.length != 12) throw new IllegalStateException("Unexpected IV length");
         byte[] encrypted = cipher.doFinal(plaintext);
@@ -27,11 +32,15 @@ public final class CredentialCipher {
     }
 
     public static byte[] decrypt(SecretKey key, byte[] record) throws Exception {
+        return decrypt(key, record, CONTEXT);
+    }
+
+    public static byte[] decrypt(SecretKey key, byte[] record, byte[] aad) throws Exception {
         if (record == null || record.length < 29 || record[0] != VERSION)
             throw new IllegalArgumentException("Invalid credential record");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Arrays.copyOfRange(record, 1, 13)));
-        cipher.updateAAD(CONTEXT);
+        cipher.updateAAD(aad);
         return cipher.doFinal(record, 13, record.length - 13);
     }
 }

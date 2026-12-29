@@ -1,20 +1,20 @@
 # GymTime
 
-GymTime is an unofficial Android app for booking the current slot at your Ark Grit gym. It covers all 19 outlets and opens Ark's entry page when you have a booking.
+GymTime is a fast, native Android app for booking the current slot at your Ark Grit gym and unlocking the door in one tap. It covers all 19 outlets.
 
-[**Download GymTime v1.2.1**](https://github.com/capmeowstr/GymNow/releases/download/v1.2.1/GymTime-v1.2.1.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v1.2.1) · [User guide](docs/guide.md)
+[**Download GymTime v2.0.0**](https://github.com/capmeowstr/GymNow/releases/download/v2.0.0/GymTime-v2.0.0.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v2.0.0) · [User guide](docs/guide.md)
 
-Android 8.0 or later · Eligible Ark subscription required
+Android 8.0 or later · Eligible Ark subscription or pass required
 
 ## Get started
 
 1. Install the APK. If Android asks, allow installs from the app you used to open it.
-2. Choose your outlet, then tap **Sign in to Ark** if needed.
-3. Tap **Book now**. GymTime reuses an existing booking at that outlet or books the current slot. At the gym, tap **Unlock** on Ark's entry page.
+2. Choose your outlet and sign in to Ark once.
+3. GymTime instant-books your current slot on open (or reuses an existing active booking) and shows a one-tap **Unlock Main Door** button.
 
-**Coming from v0.3.2?** Uninstall it first, then install v1.2.1. The signing key changed, so Android requires a fresh install. You'll need to choose your gym and sign in again.
+**Upgrading from v0.3.2 or v1.2.1?** Uninstall the previous version first, then install v2.0.0. The signing key changed, so Android requires a fresh install.
 
-Use **Entry only** to check an existing booking without reserving a slot. Use **Open Ark website** to check or book manually.
+Use **Account → Check entry only** (or the **Entry only** home shortcut) to check an existing booking without reserving a slot. Use **Ark Web** to open `arkkies.com` in your browser anytime.
 
 <details>
 <summary>All 19 Ark Grit outlets</summary>
