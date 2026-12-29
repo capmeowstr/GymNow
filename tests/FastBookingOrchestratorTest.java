@@ -2,6 +2,10 @@ import dev.gymnow.ark.AppPolicy;
 import dev.gymnow.ark.ArkApiClient;
 import dev.gymnow.ark.FastBookingOrchestrator;
 import dev.gymnow.ark.MiniJson;
+import dev.gymnow.ark.SlotScheduleLedger;
+import dev.gymnow.ark.ArkApiClient.SlotInfo;
+import dev.gymnow.ark.ArkApiClient.HttpResponse;
+import dev.gymnow.ark.FastBookingOrchestrator.Outcome;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
@@ -58,12 +62,24 @@ public final class FastBookingOrchestratorTest {
 
     public static void main(String[] args) {
         testMiniJsonAndPolicyHardening();
+        testLedger();
+        testOptimisticReady(200, "{\"id\":\"bk-direct\"}", false, false);
+        testOptimisticReady(200, "", false, true);
+        testOptimisticReady(409, "{\"error_code\":\"EC_BOOKING_EXISTS_ON_BOOKING_SLOT\"}", true, true);
+        testOptimisticFallback(400, "EC_INVALID_CORRESPONDING_ITEM_ID");
+        testOptimisticFallback(404, "EC_SLOT_MISSING");
+        testOptimisticFallback(422, "EC_UNKNOWN");
+        testOptimisticTimeout(false);
+        testOptimisticTimeout(true);
+        testOptimisticGuards();
+        testOptimisticEntryOnly();
         testCachedPassAndCachedDoorTwoStageBooking();
         testSinglePassParallelBooking();
         testSubsFailureDoesNotAutoConsumeSinglePass();
         testStaleCachedPassAutoFallback();
         testAlreadyBookedFastPath();
-        testExpiredSessionAutoReloginAndLazyCreds();
+        testExpiredSessionAutoReloginAndLazyCreds(false);
+        testExpiredSessionAutoReloginAndLazyCreds(true);
         testLoginMismatchDoesNotCommitCookies();
         testCsrfCookieAloneIsNotAuthenticatedSession();
         testLostPostTimeoutRecoveryWithoutDoublePost();
@@ -72,7 +88,146 @@ public final class FastBookingOrchestratorTest {
         testStrictMainDoorSelection();
         testShutdownCancelsCleanlyWithoutCrash();
         testSecurityHostAndActionPinning();
-        System.out.println("FastBookingOrchestratorTest: ALL 15 TESTS PASSED");
+        System.out.println("FastBookingOrchestratorTest: ALL 27 TESTS PASSED");
+    }
+
+    private static final SlotInfo CURRENT = new SlotInfo("slot-bis-1000", OUTLET, "gym-time",
+        "gym-access", SLOT_START, SLOT_END);
+
+    private static FastBookingOrchestrator.RunRequest direct(boolean entry, FastBookingOrchestrator.CredentialProvider provider) {
+        return new FastBookingOrchestrator.RunRequest(OUTLET, "Bishan", "sub-old", "id-member", entry, provider,
+            new ArkApiClient.DoorInfo("door-main", "Main Door"), CURRENT);
+    }
+
+    private static FastBookingOrchestrator engine(ArkApiClient api) {
+        api.loadCookies(Collections.singletonMap("ory_kratos_session", "valid"));
+        return new FastBookingOrchestrator(api, () -> NOW_MS);
+    }
+
+    private static void testLedger() {
+        long day = 86_400_000L;
+        SlotInfo future = new SlotInfo("future", OUTLET, "gym-time", "gym-access",
+            "2026-12-31T10:00:00+08:00", "2026-12-31T11:30:00+08:00");
+        SlotInfo special = new SlotInfo("special", OUTLET, "gym-time", "gym-access,extra", SLOT_START, SLOT_END);
+        SlotInfo wrong = new SlotInfo("wrong", "AGRGYL01", "gym-time", "gym-access", SLOT_START, SLOT_END);
+        SlotInfo other = new SlotInfo("class", OUTLET, "class", "gym-access", SLOT_START, SLOT_END);
+        String raw = SlotScheduleLedger.encode(OUTLET, Arrays.asList(CURRENT, future, special, wrong, other), NOW_MS);
+        check(!raw.contains("special") && !raw.contains("wrong") && !raw.contains("class"), "filter unsafe slots");
+        Map<String, String> store = Collections.singletonMap(SlotScheduleLedger.key("id-member", OUTLET), raw);
+        check(store.get(SlotScheduleLedger.key("id-other", OUTLET)) == null, "account isolated");
+        check(store.get(SlotScheduleLedger.key("id-member", "AGRGYL01")) == null, "gym isolated");
+        SlotScheduleLedger ledger = SlotScheduleLedger.decode(OUTLET, raw);
+        check(CURRENT.slotId.equals(ledger.current(NOW_MS).slotId), "cached slot round trip");
+        check(ledger.current(AppPolicy.parseArkTimestamp(SLOT_END)) == null, "end exclusive");
+        check(ledger.current(NOW_MS - 1) == null, "clock rollback");
+        check(!ledger.needsRefresh(NOW_MS + day) && ledger.needsRefresh(NOW_MS + day + 1), "24h age boundary");
+        check("future".equals(ledger.current(NOW_MS + 2 * day).slotId), "usable during refresh");
+        check(SlotScheduleLedger.decode(OUTLET, null).needsRefresh(NOW_MS), "missing ledger");
+        check(SlotScheduleLedger.decode(OUTLET, "{").current(NOW_MS) == null, "corrupt ledger");
+        check(SlotScheduleLedger.decode("AGRGYL01", raw).current(NOW_MS) == null, "wrong outlet");
+        SlotScheduleLedger overlap = SlotScheduleLedger.decode(OUTLET,
+            SlotScheduleLedger.encode(OUTLET, Arrays.asList(CURRENT, CURRENT), NOW_MS));
+        check(overlap.current(NOW_MS) == null && overlap.needsRefresh(NOW_MS), "ambiguous and short horizon");
+    }
+
+    private static void testOptimisticReady(int status, String response, boolean reused, boolean reconcile) {
+        AtomicInteger calls = new AtomicInteger();
+        FastBookingOrchestrator orch = engine(new ArkApiClient((method, url, headers, body) -> {
+            calls.incrementAndGet();
+            check("POST".equals(method) && url.endsWith("/brand/outlet/booking"), "direct booking first");
+            check(body.contains(CURRENT.slotId) && body.contains("sub-old"), "cached slot and pass");
+            sleep(120);
+            return new HttpResponse(status, response, null);
+        }));
+        try {
+            Outcome out = orch.run(direct(false, () -> { throw new AssertionError("unexpected login"); }), null);
+            check(out.type == Outcome.Type.READY && out.usedCachedDoor && out.reusedBooking == reused, "instant READY");
+            check(out.needsBookingReconcile == reconcile && out.booking.id.isEmpty() == reconcile, "ID reconciliation");
+            check(calls.get() == 1 && out.elapsedMs < 300, "one HTTP call under 300ms");
+            System.out.println("  [bench] optimistic " + status + " (1 call, 120ms RTT): " + out.elapsedMs + "ms");
+        } finally { orch.shutdown(); }
+    }
+
+    private static void testOptimisticFallback(int code, String error) {
+        AtomicInteger calls = new AtomicInteger(), invalidations = new AtomicInteger(), schedules = new AtomicInteger();
+        FastBookingOrchestrator orch = engine(new ArkApiClient((method, url, headers, body) -> {
+            if (calls.incrementAndGet() == 1) {
+                check("POST".equals(method), "direct before discovery");
+                return new HttpResponse(code, "{\"error_code\":\"" + error + "\"}", null);
+            }
+            check(invalidations.get() == 1, "cache invalidated first");
+            if ("POST".equals(method)) {
+                check(body.contains("sub-fresh") && body.contains("slot-bis-1000"), "fresh booking body");
+                return new HttpResponse(200, "{\"id\":\"bk-fresh\"}", null);
+            }
+            if (url.endsWith("/booking")) return new HttpResponse(200, "{\"bookings\":[]}", null);
+            if (url.contains("/slot/destination/")) return new HttpResponse(200, slotsJson(), null);
+            if (url.endsWith("/subscription/active")) return new HttpResponse(200, subsJson("sub-fresh"), null);
+            if (url.endsWith("/pass/active")) return new HttpResponse(200, "{\"active_passes\":[]}", null);
+            throw new AssertionError(url);
+        }));
+        try {
+            Outcome out = orch.run(direct(false, null), new FastBookingOrchestrator.StatusListener() {
+                public void onStatus(String message) {}
+                public void onCacheRejected() { invalidations.incrementAndGet(); }
+                public void onSlots(List<SlotInfo> slots) { schedules.addAndGet(slots.size()); }
+            });
+            check(calls.get() == 6 && schedules.get() == 1 && out.type == Outcome.Type.READY, "full discovery after " + code);
+        } finally { orch.shutdown(); }
+    }
+
+    private static void testOptimisticTimeout(boolean delayed) {
+        AtomicInteger calls = new AtomicInteger();
+        FastBookingOrchestrator orch = engine(new ArkApiClient((method, url, headers, body) -> {
+            int n = calls.incrementAndGet();
+            check(url.endsWith("/brand/outlet/booking"), "booking endpoint only");
+            if (n == 1) {
+                check("POST".equals(method), "POST first");
+                throw new IOException("timeout");
+            }
+            check("GET".equals(method), "no duplicate POST");
+            return new HttpResponse(200, "{\"bookings\":[" + (delayed && n == 2 ? "" : bookingItemJson("bk-late")) + "]}", null);
+        }));
+        try {
+            if (delayed) check(orch.run(direct(false, null), null).type == Outcome.Type.ERROR, "unconfirmed stays locked");
+            Outcome out = orch.run(direct(false, null), null);
+            check(out.type == Outcome.Type.READY && calls.get() == (delayed ? 3 : 2) && out.reusedBooking, "locked retry recovers");
+        } finally { orch.shutdown(); }
+    }
+
+    private static void testOptimisticGuards() {
+        AtomicInteger posts = new AtomicInteger();
+        FastBookingOrchestrator orch = engine(new ArkApiClient((method, url, headers, body) -> {
+            if ("POST".equals(method)) posts.incrementAndGet();
+            if (url.endsWith("/booking")) return new HttpResponse(200, "{\"bookings\":[]}", null);
+            return new HttpResponse(200, "{\"selections\":[],\"active_subscriptions\":[],\"active_passes\":[]}", null);
+        }));
+        try {
+            ArkApiClient.DoorInfo main = new ArkApiClient.DoorInfo("door-main", "Main Door");
+            ArkApiClient.DoorInfo side = new ArkApiClient.DoorInfo("door-side", "Side Door");
+            SlotInfo expired = new SlotInfo("old", OUTLET, "gym-time", "gym-access", "2026-12-29 09:00:00", SLOT_START);
+            SlotInfo special = new SlotInfo("special", OUTLET, "gym-time", "gym-access,extra", SLOT_START, SLOT_END);
+            SlotInfo wrong = new SlotInfo("wrong", "AGRGYL01", "gym-time", "gym-access", SLOT_START, SLOT_END);
+            for (SlotInfo slot : Arrays.asList(expired, special, wrong)) {
+                orch.run(new FastBookingOrchestrator.RunRequest(OUTLET, "Bishan", "sub", "id-member",
+                    false, null, main, slot), null);
+            }
+            orch.run(new FastBookingOrchestrator.RunRequest(OUTLET, "Bishan", "sub", "id-member",
+                false, null, side, CURRENT), null);
+            orch.run(new FastBookingOrchestrator.RunRequest(OUTLET, "Bishan", "", "id-member",
+                false, null, main, CURRENT), null);
+            check(posts.get() == 0, "incomplete or invalid cache always discovers first");
+        } finally { orch.shutdown(); }
+    }
+
+    private static void testOptimisticEntryOnly() {
+        FastBookingOrchestrator orch = engine(new ArkApiClient((method, url, headers, body) -> {
+            check("GET".equals(method) && url.endsWith("/brand/outlet/booking"), "entry read only");
+            return new HttpResponse(200, "{\"bookings\":[]}", null);
+        }));
+        try {
+            check(orch.run(direct(true, null), null).type == Outcome.Type.NO_BOOKING, "entry with full cache");
+        } finally { orch.shutdown(); }
     }
 
     private static void testMiniJsonAndPolicyHardening() {
@@ -80,13 +235,13 @@ public final class FastBookingOrchestratorTest {
         obj.put("door_id", "door-1");
         obj.put("count", 3);
         obj.put("ok", true);
-        obj.put("note", "Keat \"Hong\"\nLine2");
+        obj.put("note", "Bishan \"Gym\"\nLine2");
         String json = MiniJson.stringify(obj);
         Map<String, Object> parsed = MiniJson.parseObject(json);
         check("door-1".equals(parsed.get("door_id")), "door_id roundtrip");
         check(Long.valueOf(3L).equals(parsed.get("count")), "int roundtrip");
         check(Boolean.TRUE.equals(parsed.get("ok")), "bool roundtrip");
-        check("Keat \"Hong\"\nLine2".equals(parsed.get("note")), "escaped string roundtrip");
+        check("Bishan \"Gym\"\nLine2".equals(parsed.get("note")), "escaped string roundtrip");
 
         // Reject raw control char in JSON string
         boolean rejectedCtrl = false;
@@ -277,7 +432,8 @@ public final class FastBookingOrchestratorTest {
         }
     }
 
-    private static void testExpiredSessionAutoReloginAndLazyCreds() {
+    private static void testExpiredSessionAutoReloginAndLazyCreds(boolean optimistic) {
+        AtomicInteger posts = new AtomicInteger();
         final AtomicInteger loggedIn = new AtomicInteger(0);
         final AtomicInteger credLoads = new AtomicInteger(0);
         ArkApiClient api = new ArkApiClient((method, url, headers, body) -> {
@@ -295,6 +451,11 @@ public final class FastBookingOrchestratorTest {
                     "{\"session\":{\"identity\":{\"id\":\"id-member\",\"traits\":{\"email\":\"member@example.com\"}}}}",
                     Collections.singletonList("ory_kratos_session=fresh_cookie; Path=/; HttpOnly"));
             }
+            if (optimistic) {
+                check("POST".equals(method) && url.endsWith("/brand/outlet/booking"), "retry direct POST only");
+                posts.incrementAndGet();
+                if (loggedIn.get() == 1) return new HttpResponse(200, "{\"id\":\"bk-reauth\"}", null);
+            }
             if (loggedIn.get() == 0) {
                 return new ArkApiClient.HttpResponse(401, "{}", null);
             }
@@ -309,10 +470,12 @@ public final class FastBookingOrchestratorTest {
         api.loadCookies(Collections.singletonMap("ory_kratos_session", "expired_cookie"));
         FastBookingOrchestrator orch = new FastBookingOrchestrator(api, () -> NOW_MS);
         try {
-            FastBookingOrchestrator.Outcome out = orch.run(req("sub-1", false, () -> {
+            FastBookingOrchestrator.CredentialProvider provider = () -> {
                 credLoads.incrementAndGet();
                 return new FastBookingOrchestrator.Credentials("member@example.com", "secret", "id-member");
-            }, null), null);
+            };
+            Outcome out = orch.run(optimistic ? direct(false, provider) : req("sub-1", false, provider, null), null);
+            if (optimistic) check(posts.get() == 2, "exactly one retry after auth");
             check(out.type == FastBookingOrchestrator.Outcome.Type.READY, "auto re-login succeeded");
             check(credLoads.get() == 1, "loaded creds once on 401");
             check("fresh_cookie".equals(api.snapshotCookies().get("ory_kratos_session")), "session cookie persisted");

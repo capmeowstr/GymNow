@@ -27,6 +27,8 @@ public final class FastBookingOrchestrator {
 
     public interface StatusListener {
         void onStatus(String message);
+        default void onSlots(List<ArkApiClient.SlotInfo> slots) {}
+        default void onCacheRejected() {}
     }
 
     /** Lazy credential provider so Keystore password decryption never runs unless auth is actually needed. */
@@ -83,17 +85,27 @@ public final class FastBookingOrchestrator {
         public final boolean entryOnly;
         public final CredentialProvider credentialProvider;
         public final ArkApiClient.DoorInfo cachedMainDoor;
+        public final ArkApiClient.SlotInfo cachedSlot;
 
         public RunRequest(String outlet, String gymName, String preferredPassId, String accountScope,
                           boolean entryOnly, CredentialProvider credentialProvider,
                           ArkApiClient.DoorInfo cachedMainDoor) {
+            this(outlet, gymName, preferredPassId, accountScope, entryOnly, credentialProvider, cachedMainDoor, null);
+        }
+
+        public RunRequest(String outlet, String gymName, String preferredPassId, String accountScope,
+                          boolean entryOnly, CredentialProvider credentialProvider,
+                          ArkApiClient.DoorInfo cachedMainDoor, ArkApiClient.SlotInfo cachedSlot) {
             this.outlet = outlet;
             this.gymName = gymName == null || gymName.isEmpty() ? outlet : gymName;
             this.preferredPassId = preferredPassId == null ? "" : preferredPassId;
             this.accountScope = accountScope == null || accountScope.isEmpty() ? "session" : accountScope;
             this.entryOnly = entryOnly;
             this.credentialProvider = credentialProvider;
-            this.cachedMainDoor = cachedMainDoor;
+            this.cachedMainDoor = cachedMainDoor != null && cachedMainDoor.id != null
+                && !cachedMainDoor.id.trim().isEmpty() && cachedMainDoor.name != null
+                && "Main Door".equalsIgnoreCase(cachedMainDoor.name.trim()) ? cachedMainDoor : null;
+            this.cachedSlot = cachedSlot;
         }
     }
 
@@ -110,6 +122,7 @@ public final class FastBookingOrchestrator {
         public final Type type;
         public final boolean reusedBooking;
         public final boolean usedCachedDoor;
+        public final boolean needsBookingReconcile;
         public final ArkApiClient.BookingInfo booking;
         public final long bookingEndsAt;
         public final List<ArkApiClient.DoorInfo> doors;
@@ -127,6 +140,7 @@ public final class FastBookingOrchestrator {
             this.reusedBooking = reusedBooking;
             this.usedCachedDoor = usedCachedDoor;
             this.booking = booking;
+            this.needsBookingReconcile = booking != null && !AppPolicy.validBookingId(booking.id);
             this.bookingEndsAt = bookingEndsAt;
             this.doors = doors == null ? Collections.<ArkApiClient.DoorInfo>emptyList() : doors;
             this.preferredDoor = preferredDoor;
@@ -242,6 +256,7 @@ public final class FastBookingOrchestrator {
             }
         }
 
+        boolean usingCachedPass = !req.preferredPassId.trim().isEmpty();
         for (int attempt = 0; attempt < 2; attempt++) {
             if (closed || Thread.currentThread().isInterrupted()) return Outcome.cancelled(elapsed(startNano));
             notify.onStatus(req.entryOnly
@@ -274,23 +289,31 @@ public final class FastBookingOrchestrator {
                 }
             }
 
-            final boolean usingCachedPass = !req.preferredPassId.isEmpty();
             Future<List<ArkApiClient.BookingInfo>> bookingsFuture;
-            Future<List<ArkApiClient.SlotInfo>> slotsFuture;
+            Future<List<ArkApiClient.SlotInfo>> slotsFuture = null;
             Future<List<ArkApiClient.PassInfo>> subsFuture = null;
             Future<List<ArkApiClient.PassInfo>> singlePassFuture = null;
             try {
+                if (usingCachedPass && req.cachedMainDoor != null
+                        && SlotScheduleLedger.eligible(req.cachedSlot, req.outlet)
+                        && AppPolicy.slotContains(req.cachedSlot.start, req.cachedSlot.end, clock.nowMs())) {
+                    Outcome result = submitBookingAndFinish(req, req.cachedSlot, req.preferredPassId,
+                        BookingMode.OPTIMISTIC, reloggedIn, notify, startNano);
+                    if (result != null) return result;
+                    notify.onCacheRejected();
+                    usingCachedPass = false;
+                }
                 bookingsFuture = pool.submit(() -> api.getBookings(req.outlet));
-                slotsFuture = pool.submit(() -> api.getSlots(req.outlet));
+                slotsFuture = pool.submit(() -> {
+                    List<ArkApiClient.SlotInfo> slots = api.getSlots(req.outlet);
+                    notify.onSlots(slots);
+                    return slots;
+                });
                 if (!usingCachedPass) {
                     subsFuture = pool.submit(() -> api.getActiveSubscriptions(req.outlet));
                     singlePassFuture = pool.submit(() -> api.getActiveSinglePasses(req.outlet));
                 }
-            } catch (RejectedExecutionException shuttingDown) {
-                return Outcome.cancelled(elapsed(startNano));
-            }
 
-            try {
                 List<ArkApiClient.BookingInfo> bookings = await(bookingsFuture);
                 ArkApiClient.BookingInfo current = findCurrentBooking(bookings, req.outlet, clock.nowMs());
                 if (current != null) {
@@ -323,15 +346,18 @@ public final class FastBookingOrchestrator {
                     if (discovery.subsFailed && discovery.passes.size() == 1 && !discovery.passes.get(0).isSubscription) {
                         return Outcome.needPassSelection(discovery.passes, elapsed(startNano));
                     }
-                    ArkApiClient.PassInfo chosen = pickPass(discovery.passes, req.preferredPassId);
+                    ArkApiClient.PassInfo chosen = pickPass(discovery.passes);
                     if (chosen == null) {
                         return Outcome.needPassSelection(discovery.passes, elapsed(startNano));
                     }
                     passIdToUse = chosen.id;
                 }
 
-                return submitBookingAndFinish(req, slot, passIdToUse, usingCachedPass, reloggedIn, notify, startNano);
+                return submitBookingAndFinish(req, slot, passIdToUse,
+                    usingCachedPass ? BookingMode.CACHED_PASS : BookingMode.DISCOVERED, reloggedIn, notify, startNano);
 
+            } catch (RejectedExecutionException shuttingDown) {
+                return Outcome.cancelled(elapsed(startNano));
             } catch (InterruptedRequestException cancelled) {
                 cancelAll(slotsFuture, subsFuture, singlePassFuture);
                 return Outcome.cancelled(elapsed(startNano));
@@ -361,8 +387,10 @@ public final class FastBookingOrchestrator {
         return Outcome.error("Could not complete booking. Tap Book Now to try again.", elapsed(startNano));
     }
 
+    private enum BookingMode { OPTIMISTIC, CACHED_PASS, DISCOVERED }
+
     private Outcome submitBookingAndFinish(RunRequest req, ArkApiClient.SlotInfo slot, String passId,
-                                           boolean allowCachedPassFallback, boolean reloggedIn,
+                                           BookingMode mode, boolean reloggedIn,
                                            StatusListener notify, long startNano)
             throws ArkApiClient.ApiException, InterruptedRequestException {
         if (closed || Thread.currentThread().isInterrupted()) return Outcome.cancelled(elapsed(startNano));
@@ -389,6 +417,22 @@ public final class FastBookingOrchestrator {
             postError = e;
         }
 
+        if (closed || Thread.currentThread().isInterrupted()) return Outcome.cancelled(elapsed(startNano));
+        if (mode == BookingMode.OPTIMISTIC) {
+            boolean exists = postError != null && "EC_BOOKING_EXISTS_ON_BOOKING_SLOT".equals(postError.errorCode);
+            if (postError == null || exists) {
+                lockStore.release(lockKey);
+                ArkApiClient.BookingInfo booking = new ArkApiClient.BookingInfo(
+                    createdId, req.outlet, slot.type, slot.start, slot.end);
+                return finishConfirmedBooking(req, booking, exists, passId, reloggedIn, notify, startNano);
+            }
+            if (postError.status >= 400 && postError.status < 500 && postError.status != 408) {
+                lockStore.release(lockKey);
+                if (postError.isAuth()) throw postError;
+                return null;
+            }
+        }
+
         // Handle 401 on POST with bounded re-login + reconciliation before ever retrying!
         if (postError != null && postError.isAuth() && !reloggedIn) {
             lockStore.release(lockKey);
@@ -398,7 +442,7 @@ public final class FastBookingOrchestrator {
             if (existing != null) {
                 return finishConfirmedBooking(req, existing, true, passId, true, notify, startNano);
             }
-            return submitBookingAndFinish(req, slot, passId, allowCachedPassFallback, true, notify, startNano);
+            return submitBookingAndFinish(req, slot, passId, mode, true, notify, startNano);
         }
 
         // Fast path: POST returned booking ID directly!
@@ -410,7 +454,7 @@ public final class FastBookingOrchestrator {
         }
 
         // Stale cached pass fallback: refresh subscriptions + single passes and retry cleanly!
-        if (postError != null && allowCachedPassFallback && isStalePassError(postError)) {
+        if (postError != null && mode == BookingMode.CACHED_PASS && isStalePassError(postError)) {
             lockStore.release(lockKey);
             notify.onStatus("Refreshing active passes…");
             Future<List<ArkApiClient.PassInfo>> subsF;
@@ -429,12 +473,12 @@ public final class FastBookingOrchestrator {
             if (fresh.subsFailed && fresh.passes.size() == 1 && !fresh.passes.get(0).isSubscription) {
                 return Outcome.needPassSelection(fresh.passes, elapsed(startNano));
             }
-            ArkApiClient.PassInfo freshChoice = pickPass(fresh.passes, "");
+            ArkApiClient.PassInfo freshChoice = pickPass(fresh.passes);
             if (freshChoice == null) {
                 return Outcome.needPassSelection(fresh.passes, elapsed(startNano));
             }
             if (!freshChoice.id.equals(passId)) {
-                return submitBookingAndFinish(req, slot, freshChoice.id, false, reloggedIn, notify, startNano);
+                return submitBookingAndFinish(req, slot, freshChoice.id, BookingMode.DISCOVERED, reloggedIn, notify, startNano);
             }
             return Outcome.error(postError.getMessage(), elapsed(startNano));
         }
@@ -613,12 +657,7 @@ public final class FastBookingOrchestrator {
         return new PassDiscovery(new ArrayList<>(unique.values()), subErr != null);
     }
 
-    private static ArkApiClient.PassInfo pickPass(List<ArkApiClient.PassInfo> passes, String preferredPassId) {
-        if (preferredPassId != null && !preferredPassId.isEmpty()) {
-            for (ArkApiClient.PassInfo p : passes) {
-                if (preferredPassId.equals(p.id)) return p;
-            }
-        }
+    private static ArkApiClient.PassInfo pickPass(List<ArkApiClient.PassInfo> passes) {
         if (passes.size() == 1) return passes.get(0);
         return null;
     }

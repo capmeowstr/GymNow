@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
     });
     private final AtomicInteger runSeq = new AtomicInteger(0);
 
-    private SharedPreferences prefs;
+    private SharedPreferences prefs, schedules;
     private CredentialVault vault;
     private ArkApiClient api;
     private FastBookingOrchestrator orchestrator;
@@ -124,8 +124,7 @@ public final class MainActivity extends Activity {
                 return false;
             }
             map.put(key, nowMs);
-            pruneAndWrite(map, nowMs, ttlMs);
-            return true;
+            return pruneAndWrite(map, nowMs, ttlMs);
         }
 
         @Override
@@ -151,14 +150,14 @@ public final class MainActivity extends Activity {
             }
         }
 
-        private void pruneAndWrite(Map<String, Object> map, long nowMs, long ttlMs) {
+        private boolean pruneAndWrite(Map<String, Object> map, long nowMs, long ttlMs) {
             Map<String, Object> clean = new LinkedHashMap<>();
             for (Map.Entry<String, Object> e : map.entrySet()) {
                 if (e.getValue() instanceof Number && nowMs - ((Number) e.getValue()).longValue() <= ttlMs) {
                     clean.put(e.getKey(), e.getValue());
                 }
             }
-            prefs.edit().putString(PREF_PENDING_LOCKS, MiniJson.stringify(clean)).apply();
+            return prefs.edit().putString(PREF_PENDING_LOCKS, MiniJson.stringify(clean)).commit();
         }
     }
 
@@ -168,6 +167,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         prefs = getSharedPreferences("gym_now", MODE_PRIVATE);
+        schedules = getSharedPreferences("slot_schedules", MODE_PRIVATE);
         vault = new CredentialVault(this);
         api = new ArkApiClient(new ArkApiClient.LiveHttpsTransport());
         api.setCookiePersister(cookies -> vault.saveCookies(cookies));
@@ -183,42 +183,32 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        buildScreen();
         restoreCachedActiveBooking();
-        handler.postDelayed(ticker, 15_000L);
-
-        // Kick off off-main-thread cookie decryption immediately so zero Keystore I/O blocks UI startup.
         final boolean requestedEntry = ACTION_ENTRY_ONLY.equals(getIntent().getAction());
-        final boolean coldLaunch = saved == null;
         pendingIntentHandled = true;
-
-        if (outlet().isEmpty()) {
+        entryOnly = requestedEntry;
+        if (!outlet().isEmpty() && (requestedEntry
+                || (saved == null && isInstantBookEnabled() && !hasActiveLocalBooking()))) {
+            startFlow(requestedEntry, true, launchStartNano);
+        } else {
             worker.execute(this::ensureCookiesLoadedOnWorker);
-            updateHeader();
-            showErrorState("Choose your Ark Grit gym", "Tap Choose Gym below to pick your outlet.");
-            selectGym();
-            return;
         }
 
-        if (requestedEntry) {
-            startFlow(true, true, launchStartNano);
+        buildScreen();
+        handler.postDelayed(ticker, 15_000L);
+        if (busy) {
+            showFlowLoading();
+        } else if (outlet().isEmpty()) {
+            showErrorState("Choose your Ark Grit gym", "Tap Choose Gym below to pick your outlet.");
+            selectGym();
         } else if (hasActiveLocalBooking()) {
-            speedPill.setText("⚡ Instant");
-            speedPill.setVisibility(View.VISIBLE);
-            renderReadyState(true);
-            revalidateCachedBookingInBackground();
-        } else if (coldLaunch && isInstantBookEnabled() && vault.hasLogin()) {
             startFlow(false, false, launchStartNano);
         } else {
-            // Check asynchronously if we already have an encrypted session cookie even without saved password
             worker.execute(() -> {
-                ensureCookiesLoadedOnWorker();
                 boolean hasSession = api.hasSessionCookie();
-                runOnUiThread(() -> {
+                handler.post(() -> {
                     if (destroyed || busy || activeBooking != null) return;
-                    if (coldLaunch && isInstantBookEnabled() && hasSession) {
-                        startFlow(false, false, launchStartNano);
-                    } else if (!vault.hasLogin() && !hasSession) {
+                    if (!vault.hasLogin() && !hasSession) {
                         showLoginState("Sign in once to enable sub-second instant booking for " + gymName() + ".");
                     } else {
                         showErrorState("Ready for " + gymName(), "Tap Book Now to reserve the current slot.");
@@ -227,6 +217,11 @@ public final class MainActivity extends Activity {
                 });
             });
         }
+    }
+
+    private void showFlowLoading() {
+        updateHeader();
+        showLoadingState(entryOnly ? "Checking booking…" : "Booking " + gymName() + "…", "Connecting to Ark…");
     }
 
     private void ensureCookiesLoadedOnWorker() {
@@ -643,30 +638,32 @@ public final class MainActivity extends Activity {
             speedPill.setText("⚡ Instant");
             speedPill.setVisibility(View.VISIBLE);
             renderReadyState(true);
-            revalidateCachedBookingInBackground();
+            refreshAfterReady(true, true, true);
             return;
         }
         final int seq = runSeq.incrementAndGet();
         busy = true;
-        updateHeader();
-        showLoadingState(isEntryOnly ? "Checking booking…" : "Booking " + gymName() + "…", "Connecting to Ark…");
+        if (loadingPanel != null) showFlowLoading();
 
         final String currentOutlet = outlet();
         final String currentGymName = gymName();
         final String preferredPass = cachedPassIdForCurrentOutlet();
         final String currentAccount = accountIdentity();
-        final ArkApiClient.DoorInfo cachedMainDoor = readCachedMainDoor(currentAccount, currentOutlet);
+        final String key = SlotScheduleLedger.key(currentAccount, currentOutlet);
 
         worker.execute(() -> {
             ensureCookiesLoadedOnWorker();
             if (!vault.hasLogin() && !api.hasSessionCookie()) {
-                runOnUiThread(() -> {
+                handler.post(() -> {
                     if (destroyed || seq != runSeq.get()) return;
                     busy = false;
                     showLoginState("Sign in once to enable sub-second instant booking for " + currentGymName + ".");
                 });
                 return;
             }
+            ArkApiClient.DoorInfo cachedMainDoor = readCachedMainDoor(currentAccount, currentOutlet);
+            ArkApiClient.SlotInfo slot = isEntryOnly || cachedMainDoor == null || preferredPass.isEmpty() ? null
+                : SlotScheduleLedger.decode(currentOutlet, schedules.getString(key, null)).current(System.currentTimeMillis());
             FastBookingOrchestrator.RunRequest req = new FastBookingOrchestrator.RunRequest(
                 currentOutlet,
                 currentGymName,
@@ -674,29 +671,46 @@ public final class MainActivity extends Activity {
                 currentAccount.isEmpty() ? "session" : currentAccount,
                 isEntryOnly,
                 this::loadCredentialsLazilyOnWorker,
-                cachedMainDoor);
-            FastBookingOrchestrator.Outcome outcome = orchestrator.run(req, msg -> runOnUiThread(() -> {
-                if (!destroyed && seq == runSeq.get()) loadingDetail.setText(msg);
-            }), startNano);
-            runOnUiThread(() -> {
+                cachedMainDoor, slot);
+            FastBookingOrchestrator.Outcome outcome = orchestrator.run(req, new FastBookingOrchestrator.StatusListener() {
+                @Override public void onStatus(String msg) {
+                    handler.post(() -> {
+                        if (!destroyed && seq == runSeq.get()) loadingDetail.setText(msg);
+                    });
+                }
+
+                @Override public void onSlots(List<ArkApiClient.SlotInfo> slots) {
+                    if (seq == runSeq.get()) {
+                        bgRefreshPool.execute(() -> saveSchedule(seq, currentAccount, currentOutlet, slots));
+                    }
+                }
+
+                @Override public void onCacheRejected() {
+                    if (seq != runSeq.get()) return;
+                    schedules.edit().remove(key).apply();
+                    prefs.edit().remove(PREF_PASS_ID).remove(PREF_PASS_ACCOUNT).remove(PREF_PASS_OUTLET).apply();
+                }
+            }, startNano);
+            handler.post(() -> {
                 if (destroyed || seq != runSeq.get()) return;
                 busy = false;
                 if (outcome.type == FastBookingOrchestrator.Outcome.Type.CANCELLED) {
                     updateHeader();
                     return;
                 }
-                handleOutcome(currentOutlet, currentAccount, outcome);
+                handleOutcome(currentOutlet, currentAccount, outcome, startNano);
             });
         });
     }
 
-    private void handleOutcome(String expectedOutlet, String expectedAccount, FastBookingOrchestrator.Outcome outcome) {
+    private void handleOutcome(String expectedOutlet, String expectedAccount, FastBookingOrchestrator.Outcome outcome, long startNano) {
         if (!expectedOutlet.equals(outlet()) || !expectedAccount.equals(accountIdentity())) {
             updateHeader();
             return;
         }
-        if (outcome.elapsedMs > 0) {
-            speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(outcome.elapsedMs));
+        long elapsedMs = (System.nanoTime() - startNano) / 1_000_000L;
+        if (elapsedMs > 0) {
+            speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(elapsedMs));
             speedPill.setVisibility(View.VISIBLE);
         }
         switch (outcome.type) {
@@ -712,14 +726,12 @@ public final class MainActivity extends Activity {
                         .putString(PREF_PASS_ACCOUNT, expectedAccount)
                         .apply();
                 }
-                if (!outcome.usedCachedDoor && outcome.preferredDoor != null) {
+                if (!outcome.usedCachedDoor) {
                     saveCachedMainDoor(expectedAccount, expectedOutlet, outcome.preferredDoor);
                 }
                 persistCachedActiveBooking();
                 renderReadyState(outcome.reusedBooking);
-                if (outcome.usedCachedDoor && activeBooking != null) {
-                    refreshDoorsInBackground(expectedOutlet, expectedAccount, activeBooking.id, outcome.reusedBooking);
-                }
+                refreshAfterReady(outcome.needsBookingReconcile, outcome.usedCachedDoor, outcome.reusedBooking);
                 break;
 
             case NO_BOOKING:
@@ -747,74 +759,71 @@ public final class MainActivity extends Activity {
         updateHeader();
     }
 
-    private void refreshDoorsInBackground(String expectedOutlet, String expectedAccount, String bookingId, boolean reused) {
+    private void saveSchedule(int seq, String account, String outletId, List<ArkApiClient.SlotInfo> slots) {
+        if (account.isEmpty() || seq != runSeq.get()) return;
+        String json = SlotScheduleLedger.encode(outletId, slots, System.currentTimeMillis());
+        if (seq == runSeq.get()) schedules.edit().putString(SlotScheduleLedger.key(account, outletId), json).apply();
+    }
+
+    private void refreshAfterReady(boolean lookup, boolean refreshDoors, boolean reused) {
+        final String gym = outlet();
+        final String account = accountIdentity();
         final int seq = runSeq.get();
+        final ArkApiClient.BookingInfo original = activeBooking;
         bgRefreshPool.execute(() -> {
+            ensureCookiesLoadedOnWorker();
+            if (!api.hasSessionCookie() || seq != runSeq.get()) return;
             try {
-                ArkApiClient.BookingDetails details = orchestrator.refreshBookingDetails(expectedOutlet, bookingId);
-                runOnUiThread(() -> {
-                    if (destroyed || seq != runSeq.get() || !expectedOutlet.equals(outlet())
-                            || !expectedAccount.equals(accountIdentity()) || activeBooking == null
-                            || !bookingId.equals(activeBooking.id)) return;
-                    if (!details.doors.isEmpty()) {
-                        activeDoors = details.doors;
-                        ArkApiClient.DoorInfo exactMain = ArkApiClient.pickMainDoor(details.doors);
-                        if (exactMain != null) {
-                            selectedDoor = exactMain;
-                            saveCachedMainDoor(expectedAccount, expectedOutlet, exactMain);
-                        } else if (selectedDoor != null) {
-                            boolean stillPresent = false;
-                            for (ArkApiClient.DoorInfo d : details.doors) {
-                                if (d.id.equals(selectedDoor.id)) { stillPresent = true; break; }
-                            }
-                            if (!stillPresent) selectedDoor = null;
-                        }
+                ArkApiClient.BookingInfo live = lookup ? orchestrator.revalidateCurrentBooking(gym) : original;
+                if (live == null) {
+                    bookingEnded(seq);
+                    return;
+                }
+                if (lookup) {
+                    handler.post(() -> {
+                        if (seq != runSeq.get() || activeBooking != original) return;
+                        activeBooking = live;
+                        activeBookingEndsAt = AppPolicy.parseArkTimestamp(live.timeEnd);
                         persistCachedActiveBooking();
-                        if (!unlocking) renderReadyState(reused);
-                    }
-                });
-            } catch (ArkApiClient.ApiException e) {
-                if (e.status == 404) {
-                    runOnUiThread(() -> {
-                        if (destroyed || seq != runSeq.get() || activeBooking == null
-                                || !bookingId.equals(activeBooking.id)) return;
-                        clearActiveBooking();
-                        showErrorState("Booking no longer active", "Ark reported this booking expired or was cancelled. Tap Book Now to book again.");
-                        retryButton.setText("Book Now for " + gymName());
+                        if (!unlocking) updateRemainingText();
                     });
                 }
+                if (refreshDoors && seq == runSeq.get()) {
+                    ArkApiClient.BookingDetails details = orchestrator.refreshBookingDetails(gym, live.id);
+                    handler.post(() -> {
+                        if (seq != runSeq.get() || activeBooking != live) return;
+                        activeDoors = details.doors;
+                        selectedDoor = ArkApiClient.pickMainDoor(activeDoors);
+                        saveCachedMainDoor(account, gym, selectedDoor);
+                        persistCachedActiveBooking();
+                        if (!unlocking) renderReadyState(reused);
+                    });
+                }
+            } catch (ArkApiClient.ApiException e) {
+                if (e.status == 404) {
+                    bookingEnded(seq);
+                    return;
+                }
+            } catch (IllegalStateException ambiguous) {
+                bookingEnded(seq);
+                return;
+            }
+            if (seq != runSeq.get() || account.isEmpty()) return;
+            String raw = schedules.getString(SlotScheduleLedger.key(account, gym), null);
+            if (SlotScheduleLedger.decode(gym, raw).needsRefresh(System.currentTimeMillis())) {
+                try {
+                    saveSchedule(seq, account, gym, api.getSlots(gym));
+                } catch (ArkApiClient.ApiException ignored) {}
             }
         });
     }
 
-    private void revalidateCachedBookingInBackground() {
-        final String expectedOutlet = outlet();
-        final String expectedAccount = accountIdentity();
-        final String cachedId = activeBooking != null ? activeBooking.id : "";
-        final int seq = runSeq.get();
-        bgRefreshPool.execute(() -> {
-            ensureCookiesLoadedOnWorker();
-            if (!api.hasSessionCookie()) return;
-            try {
-                ArkApiClient.BookingInfo live = orchestrator.revalidateCurrentBooking(expectedOutlet);
-                runOnUiThread(() -> {
-                    if (destroyed || seq != runSeq.get() || !expectedOutlet.equals(outlet())
-                            || !expectedAccount.equals(accountIdentity())) return;
-                    if (live == null) {
-                        clearActiveBooking();
-                        if (!unlocking) {
-                            showErrorState("Booking ended or cancelled", "Tap Book Now to reserve the current slot at " + gymName() + ".");
-                            retryButton.setText("Book Now for " + gymName());
-                        }
-                    } else if (!live.id.equals(cachedId)) {
-                        activeBooking = live;
-                        activeBookingEndsAt = AppPolicy.parseArkTimestamp(live.timeEnd);
-                        refreshDoorsInBackground(expectedOutlet, expectedAccount, live.id, true);
-                    }
-                });
-            } catch (Exception ignored) {
-                // Keep cached UI responsive if temporarily offline in stairwell
-            }
+    private void bookingEnded(int seq) {
+        handler.post(() -> {
+            if (seq != runSeq.get() || activeBooking == null) return;
+            clearActiveBooking();
+            showErrorState("Booking no longer active", "Tap Book Now to check your booking at " + gymName() + ".");
+            retryButton.setText("Book Now for " + gymName());
         });
     }
 
@@ -893,7 +902,7 @@ public final class MainActivity extends Activity {
     private void triggerUnlock() {
         if (unlocking || busy || destroyed) return;
         if (activeDoors.isEmpty()) {
-            startFlow(entryOnly, true, System.nanoTime());
+            startFlow(true, true, System.nanoTime());
             return;
         }
         if (selectedDoor == null) {
@@ -933,6 +942,13 @@ public final class MainActivity extends Activity {
                 }
                 unlocking = false;
                 updateHeader();
+                if (activeBooking == null) return;
+                if (selectedDoor == null || !doorId.equals(selectedDoor.id)) {
+                    renderReadyState(true);
+                    unlockFeedback.setText(res.ok ? doorName + " unlocked." : res.message);
+                    unlockFeedback.setVisibility(View.VISIBLE);
+                    return;
+                }
                 if (res.ok) {
                     speedPill.setText("⚡ " + AppPolicy.formatElapsedMs(res.elapsedMs));
                     speedPill.setVisibility(View.VISIBLE);
@@ -1163,12 +1179,15 @@ public final class MainActivity extends Activity {
             .remove(PREF_PASS_OUTLET)
             .remove(PREF_PASS_ACCOUNT)
             .apply();
-        if (changed) clearActiveBooking();
+        if (changed) {
+            runSeq.incrementAndGet();
+            clearActiveBooking();
+        }
         updateHeader();
         if (!vault.hasLogin() && !api.hasSessionCookie()) {
             showLoginState("Sign in once to enable instant booking at " + gymName() + ".");
-        } else if (isInstantBookEnabled()) {
-            startFlow(false, true, System.nanoTime());
+        } else if (entryOnly || isInstantBookEnabled()) {
+            startFlow(entryOnly, true, System.nanoTime());
         } else {
             showErrorState("Gym set to " + gymName(), "Tap Book Now when you are ready.");
             retryButton.setText("Book Now for " + gymName());
@@ -1207,6 +1226,7 @@ public final class MainActivity extends Activity {
                 pinEntryShortcut();
             } else if (which == 5) {
                 orchestrator.clearPendingLocks();
+            schedules.edit().clear().apply();
                 clearActiveBooking();
                 prefs.edit().remove(PREF_CACHED_DOORS).apply();
                 Toast.makeText(this, "Booking cache, door cache & lock cleared.", Toast.LENGTH_SHORT).show();
@@ -1219,7 +1239,7 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("Cancel", null).show();
             } else {
                 new AlertDialog.Builder(this)
-                    .setTitle("About GymTime v2.0")
+                    .setTitle("About GymTime v2.1.0")
                     .setMessage("Fast native booking & door unlock helper for Ark Grit (all 19 outlets).\n\n"
                         + "• Connects directly to https://api.arkkies.com over HTTPS (no middleman server, no analytics).\n"
                         + "• Saved login and session cookies are encrypted on-device with Android Keystore AES-256-GCM.\n"
@@ -1243,6 +1263,7 @@ public final class MainActivity extends Activity {
             }
             api.clearCookies();
             orchestrator.clearPendingLocks();
+            schedules.edit().clear().apply();
             final boolean finalFailed = vaultClearFailed;
             runOnUiThread(() -> {
                 if (destroyed || seq != runSeq.get()) return;
@@ -1338,21 +1359,26 @@ public final class MainActivity extends Activity {
     }
 
     private void saveCachedMainDoor(String accountId, String outletId, ArkApiClient.DoorInfo door) {
-        if (accountId == null || accountId.isEmpty() || outletId == null || outletId.isEmpty() || door == null) return;
+        if (accountId == null || accountId.isEmpty() || outletId == null || outletId.isEmpty()) return;
         try {
             Map<String, Object> root;
             String raw = prefs.getString(PREF_CACHED_DOORS, null);
             root = (raw != null && !raw.isEmpty()) ? new LinkedHashMap<>(MiniJson.parseObject(raw)) : new LinkedHashMap<>();
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("id", door.id);
-            entry.put("name", door.name);
-            root.put(accountId + "|" + outletId, entry);
+            String key = accountId + "|" + outletId;
+            if (door == null || !"Main Door".equalsIgnoreCase(door.name.trim())) {
+                root.remove(key);
+            } else {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("id", door.id);
+                entry.put("name", door.name);
+                root.put(key, entry);
+            }
             prefs.edit().putString(PREF_CACHED_DOORS, MiniJson.stringify(root)).apply();
         } catch (Exception ignored) {}
     }
 
     private void persistCachedActiveBooking() {
-        if (activeBooking == null || activeBookingEndsAt <= System.currentTimeMillis() || accountIdentity().isEmpty()) {
+        if (activeBooking == null || !AppPolicy.validBookingId(activeBooking.id) || activeBookingEndsAt <= System.currentTimeMillis() || accountIdentity().isEmpty()) {
             prefs.edit().remove(PREF_CACHED_BOOKING).apply();
             return;
         }
@@ -1481,7 +1507,7 @@ public final class MainActivity extends Activity {
                 speedPill.setText("⚡ Instant");
                 speedPill.setVisibility(View.VISIBLE);
                 renderReadyState(true);
-                revalidateCachedBookingInBackground();
+                refreshAfterReady(true, true, true);
                 return;
             }
             if (isInstantBookEnabled() && (vault.hasLogin() || api.hasSessionCookie())) {

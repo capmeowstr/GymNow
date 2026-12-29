@@ -185,7 +185,7 @@ public final class ArkApiClient {
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Accept-Encoding", "gzip");
-            conn.setRequestProperty("User-Agent", "GymTime/2.0 Android");
+            conn.setRequestProperty("User-Agent", "GymTime/2.1.0 Android");
             if (headers != null) {
                 for (Map.Entry<String, String> e : headers.entrySet()) {
                     conn.setRequestProperty(e.getKey(), e.getValue());
@@ -206,8 +206,9 @@ public final class ArkApiClient {
                 String body = "";
                 if (stream != null) {
                     String encoding = conn.getContentEncoding();
-                    try (InputStream wrapped = (encoding != null && encoding.toLowerCase(Locale.ROOT).contains("gzip"))
-                            ? new GZIPInputStream(stream) : stream;
+                    try (InputStream raw = stream;
+                         InputStream wrapped = (encoding != null && encoding.toLowerCase(Locale.ROOT).contains("gzip"))
+                            ? new GZIPInputStream(raw) : raw;
                          ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
                         byte[] buf = new byte[4096];
                         int n;
@@ -232,8 +233,9 @@ public final class ArkApiClient {
                     }
                 }
                 return new HttpResponse(code, body, setCookies);
-            } finally {
+            } catch (IOException | RuntimeException failure) {
                 conn.disconnect();
+                throw failure;
             }
         }
     }
@@ -779,7 +781,7 @@ public final class ArkApiClient {
         body.put("corresponding_item_ids", items);
 
         HttpResponse resp = send("POST", API_BASE + "/brand/outlet/booking", outlet, MiniJson.stringify(body));
-        if (resp.status < 200 || resp.status >= 300) throw buildHttpError(resp);
+        if (resp.status != 200 && resp.status != 201) throw buildHttpError(resp);
         Map<String, Object> data = parseJsonObjectOrNull(resp.body);
         if (data != null) {
             String directId = MiniJson.asString(data.get("id"));

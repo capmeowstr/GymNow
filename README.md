@@ -2,7 +2,7 @@
 
 GymTime is a fast, native Android app for booking the current slot at your Ark Grit gym and unlocking the door in one tap. It covers all 19 outlets.
 
-[**Download GymTime v2.0.0**](https://github.com/capmeowstr/GymNow/releases/download/v2.0.0/GymTime-v2.0.0.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v2.0.0) · [User guide](docs/guide.md)
+[**Download GymTime v2.1.0**](https://github.com/capmeowstr/GymNow/releases/download/v2.1.0/GymTime-v2.1.0.apk) · [Release notes](https://github.com/capmeowstr/GymNow/releases/tag/v2.1.0) · [User guide](docs/guide.md)
 
 Android 8.0 or later · Eligible Ark subscription or pass required
 
@@ -12,7 +12,7 @@ Android 8.0 or later · Eligible Ark subscription or pass required
 2. Choose your outlet and sign in to Ark once.
 3. GymTime instant-books your current slot on open (or reuses an existing active booking) and shows a one-tap **Unlock Main Door** button.
 
-**Upgrading from v0.3.2 or v1.2.1?** Uninstall the previous version first, then install v2.0.0. The signing key changed, so Android requires a fresh install.
+**Upgrading from an earlier version?** Uninstall the previous version first if Android reports a signature conflict, then install v2.1.0.
 
 Use **Account → Check entry only** (or the **Entry only** home shortcut) to check an existing booking without reserving a slot. Use **Ark Web** to open `arkkies.com` in your browser anytime.
 

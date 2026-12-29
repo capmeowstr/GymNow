@@ -100,6 +100,7 @@ test_sources = [
     root / 'src/dev/gymnow/ark/CredentialCipher.java',
     root / 'src/dev/gymnow/ark/MiniJson.java',
     root / 'src/dev/gymnow/ark/ArkApiClient.java',
+    root / 'src/dev/gymnow/ark/SlotScheduleLedger.java',
     root / 'src/dev/gymnow/ark/FastBookingOrchestrator.java',
     root / 'tests/AppPolicyTest.java',
     root / 'tests/CredentialCipherTest.java',
