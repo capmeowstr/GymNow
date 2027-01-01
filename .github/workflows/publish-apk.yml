@@ -18,6 +18,7 @@ jobs:
   publish:
     if: github.repository == 'capmeowstr/GymNow'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Attach the verified APK to v0.3.2
         env:
